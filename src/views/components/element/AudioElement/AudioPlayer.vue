@@ -7,10 +7,11 @@
       class="audio"
       ref="audioRef"
       :src="src"
-      :autoplay="autoplay"
       @durationchange="handleDurationchange()"
       @timeupdate="handleTimeupdate()"
       @play="handlePlayed()"
+      @pause="handlePaused()"
+      @volumechange="handleVolumechange()"
       @ended="handleEnded()"
       @progress="handleProgress()"
       @error="handleError()"
@@ -73,7 +74,8 @@
 </template>
 
 <script lang="ts" setup>
-import { computed, ref, useTemplateRef } from 'vue'
+import { computed, onBeforeUnmount, onMounted, ref, useTemplateRef, watch } from 'vue'
+import { t } from '@/i18n'
 import message from '@/utils/message'
 
 const props = withDefaults(defineProps<{
@@ -109,6 +111,9 @@ const paused = ref(true)
 const currentTime = ref(0)
 const duration = ref(0)
 const loaded = ref(0)
+let playRequest = 0
+let playPending = false
+let disposed = false
 
 const playBarTimeVisible = ref(false)
 const playBarTime = ref('00:00')
@@ -116,12 +121,12 @@ const playBarTimeLeft = ref('0')
 
 const ptime = computed(() => secondToTime(currentTime.value))
 const dtime = computed(() => secondToTime(duration.value))
-const playedBarWidth = computed(() => currentTime.value / duration.value * 100 + '%')
-const loadedBarWidth = computed(() => loaded.value / duration.value * 100 + '%')
+const playedBarWidth = computed(() => duration.value > 0 ? currentTime.value / duration.value * 100 + '%' : '0%')
+const loadedBarWidth = computed(() => duration.value > 0 ? loaded.value / duration.value * 100 + '%' : '0%')
 const volumeBarWidth = computed(() => volume.value * 100 + '%')
 
 const seek = (time: number) => {
-  if (!audioRef.value) return
+  if (!audioRef.value || !Number.isFinite(time) || !Number.isFinite(duration.value) || duration.value <= 0) return
 
   time = Math.max(time, 0)
   time = Math.min(time, duration.value)
@@ -130,22 +135,38 @@ const seek = (time: number) => {
   currentTime.value = time
 }
 
-const play = () => {
-  if (!audioRef.value) return
-
-  paused.value = false
-  audioRef.value.play()
+const play = async () => {
+  const audio = audioRef.value
+  if (!audio || disposed) return
+  const request = ++playRequest
+  playPending = true
+  try {
+    await audio.play()
+    if (!disposed && request === playRequest && audio === audioRef.value) paused.value = audio.paused
+  }
+  catch (error) {
+    // A pause, page change, or newer source makes an older request irrelevant.
+    if (disposed || request !== playRequest || audio !== audioRef.value) return
+    paused.value = audio.paused
+    const name = error && typeof error === 'object' && 'name' in error ? error.name : ''
+    if (name === 'AbortError') return
+    if (name === 'NotAllowedError') message.warning(t('浏览器阻止了音频播放，请点击播放按钮重试。'))
+    else message.error(t('音频播放失败，请检查文件格式或重新导入。'))
+  }
+  finally {
+    if (request === playRequest) playPending = false
+  }
 }
 
 const pause = () => {
-  if (!audioRef.value) return
-
+  playRequest++
+  playPending = false
   paused.value = true
-  audioRef.value.pause()
+  audioRef.value?.pause()
 }
 
 const toggle = () => {
-  if (paused.value) play() 
+  if (paused.value && !playPending) void play()
   else pause()
 }
 
@@ -169,14 +190,20 @@ const handleTimeupdate = () => {
 }
 
 const handlePlayed = () => {
-  paused.value = false
+  paused.value = audioRef.value?.paused ?? true
+}
+const handlePaused = () => {
+  paused.value = true
+}
+const handleVolumechange = () => {
+  if (audioRef.value) volume.value = audioRef.value.muted ? 0 : audioRef.value.volume
 }
 
 const handleEnded = () => {
   if (!props.loop) pause()
   else {
     seek(0)
-    play()
+    void play()
   }
 }
 
@@ -184,7 +211,10 @@ const handleProgress = () => {
   loaded.value = audioRef.value?.buffered.length ? audioRef.value.buffered.end(audioRef.value.buffered.length - 1) : 0
 }
 
-const handleError = () => message.error('视频加载失败')
+const handleError = () => {
+  pause()
+  message.error(t('音频加载失败，请检查文件或重新导入。'))
+}
 
 const thumbMove = (e: MouseEvent | TouchEvent) => {
   if (!audioRef.value || !playBarWrapRef.value) return
@@ -194,8 +224,7 @@ const thumbMove = (e: MouseEvent | TouchEvent) => {
   percentage = Math.min(percentage, 1)
   const time = percentage * duration.value
 
-  audioRef.value.currentTime = time
-  currentTime.value = time
+  seek(time)
 }
 
 const thumbUp = (e: MouseEvent | TouchEvent) => {
@@ -207,8 +236,7 @@ const thumbUp = (e: MouseEvent | TouchEvent) => {
   percentage = Math.min(percentage, 1)
   const time = percentage * duration.value
 
-  audioRef.value.currentTime = time
-  currentTime.value = time
+  seek(time)
 
   document.removeEventListener('mousemove', thumbMove)
   document.removeEventListener('touchmove', thumbMove)
@@ -275,6 +303,28 @@ const toggleVolume = () => {
     setVolume(0)
   }
 }
+
+onMounted(() => {
+  setVolume(volume.value)
+  // Explicit play lets the player observe autoplay rejection and stay paused.
+  if (props.autoplay) void play()
+})
+watch(() => props.src, () => {
+  pause()
+  currentTime.value = 0
+  duration.value = 0
+  loaded.value = 0
+  if (props.autoplay) void play()
+}, { flush: 'post' })
+onBeforeUnmount(() => {
+  disposed = true
+  pause()
+  document.removeEventListener('mousemove', thumbMove)
+  document.removeEventListener('touchmove', thumbMove)
+  document.removeEventListener('mouseup', thumbUp)
+  document.removeEventListener('touchend', thumbUp)
+  volumeUp()
+})
 
 defineExpose({
   toggle,

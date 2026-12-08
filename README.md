@@ -24,6 +24,10 @@ npm start
 
 Open [http://127.0.0.1:4178](http://127.0.0.1:4178). Press **⌘S / Ctrl+S** to write an editable JSON file. Choose **Export → HTML** to publish a presentation with its interactions intact.
 
+## Try the examples
+
+The release ZIP includes the five-slide showcase in both languages: **English** ([editable JSON](examples/Introducing%20Keytist.json), [playback HTML](examples/Introducing%20Keytist.html)) and **中文** ([可编辑 JSON](examples/Keytist介绍样稿.json), [播放 HTML](examples/Keytist介绍样稿.html)). Download HTML to play it in a browser, or open JSON in Keytist to edit. See [example instructions and credits](examples/README.md).
+
 ## Work with an agent
 
 A local agent can create or edit slides through JSON, HTML or the browser API. See the [agent guide](AGENTS.md) and [API reference](doc/LOCAL_AGENT_API.md).

@@ -13,6 +13,9 @@ import { encrypt } from '@/utils/crypto'
 import { svg2Base64 } from '@/utils/svg2Base64'
 import message from '@/utils/message'
 import { getLocalDocument, downloadLocalDocument } from '@/services/localDocument'
+import { getAudioExtension } from '@/utils/nativeAudio'
+import { getVideoExtension } from '@/utils/nativeVideo'
+import { embedMediaSources } from '@/utils/nativeMedia'
 import { preparePptxImageSource } from '@/utils/pptxImage'
 import { preparePptxImageShadow } from '@/utils/pptxImageShadow'
 import { assertExportImagesReady } from '@/utils/exportImageReadiness'
@@ -138,17 +141,31 @@ export default () => {
   }
 
   // 导出pptist文件（特有 .pptist 后缀文件）
-  const exportSpecificFile = (_slides: Slide[]) => {
+  const exportSpecificFile = async (_slides: Slide[]) => {
     const json = {
       ...getLocalDocument(),
-      slides: _slides,
+      slides: JSON.parse(JSON.stringify(_slides)) as Slide[],
     }
-    const blob = new Blob([encrypt(JSON.stringify(json))], { type: '' })
-    saveAs(blob, `${title.value}.pptist`)
+    const filename = `${title.value}.pptist`
+    try {
+      await embedMediaSources(json)
+      const blob = new Blob([encrypt(JSON.stringify(json))], { type: '' })
+      saveAs(blob, filename)
+    }
+    catch (error) {
+      message.error(error instanceof Error ? error.message : '文稿下载失败，请重试。')
+    }
   }
 
   // 导出JSON文件
-  const exportJSON = downloadLocalDocument
+  const exportJSON = async () => {
+    try {
+      await downloadLocalDocument()
+    }
+    catch (error) {
+      message.error(error instanceof Error ? error.message : '文稿下载失败，请重试。')
+    }
+  }
 
   // 格式化颜色值为 透明度 + HexString，供pptxgenjs使用
   const formatColor = (_color: string) => {
@@ -453,6 +470,10 @@ export default () => {
   // Only native elements are converted. Embedded HTML is deliberately ignored;
   // adding every slide first preserves blank placeholders and slide numbering.
   const buildPPTX = async (_slides: Slide[], masterOverwrite: boolean, ignoreMedia: boolean) => {
+    if (!ignoreMedia) {
+      _slides = JSON.parse(JSON.stringify(_slides)) as Slide[]
+      await embedMediaSources({ slides: _slides })
+    }
     const preparedImages = new Map<PPTImageElement | string, string>()
     for (const [slideIndex, slide] of _slides.entries()) {
       const sources: { source: string; label: string; element?: PPTImageElement }[] = slide.elements.filter((element): element is PPTImageElement => element.type === 'image').map(element => ({ source: element.src, label: element.id, element }))
@@ -1032,9 +1053,16 @@ export default () => {
           }
           if (el.type === 'video' && el.poster) options.cover = el.poster
 
+          if (el.src.startsWith('data:')) {
+            options.data = el.src
+            delete options.path
+          }
+
           const extMatch = el.src.match(/\.([a-zA-Z0-9]+)(?:[\?#]|$)/)
           if (extMatch && extMatch[1]) options.extn = extMatch[1]
           else if (el.ext) options.extn = el.ext
+          if (el.type === 'audio') options.extn = getAudioExtension(el.src, el.ext)
+          else options.extn = getVideoExtension(el.src, el.ext)
 
           const videoExts = ['avi', 'mp4', 'm4v', 'mov', 'wmv']
           const audioExts = ['mp3', 'm4a', 'mp4', 'wav', 'wma']

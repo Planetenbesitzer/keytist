@@ -24,6 +24,10 @@ npm start
 
 打开 [http://127.0.0.1:4178](http://127.0.0.1:4178)。按 **⌘S / Ctrl+S** 保存可编辑的 JSON 源稿。选择 **导出 → HTML**，即可发布保留交互的演示文稿。
 
+## 试用样例
+
+分享包附带五页介绍样稿的两个版本：**中文**（[可编辑 JSON](examples/Keytist介绍样稿.json)、[播放 HTML](examples/Keytist介绍样稿.html)）和 **English**（[editable JSON](examples/Introducing%20Keytist.json)、[playback HTML](examples/Introducing%20Keytist.html)）。下载 HTML 后可直接用浏览器播放；在 Keytist 中打开 JSON 可继续编辑。详见[样例用法与素材声明](examples/README.md)。
+
 ## 与 Agent 协作
 
 本地 Agent 可通过 JSON、HTML 或浏览器 API 创建和修改幻灯片。详见 [Agent 指南](AGENTS.md)和 [API 文档](doc/LOCAL_AGENT_API.md)。

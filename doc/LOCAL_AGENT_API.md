@@ -156,6 +156,50 @@ together. That text layer is not editable as PowerPoint text. Unaffected text
 layers and underlying shapes remain native PowerPoint objects. Independent
 equation objects are unchanged.
 
+## Native video
+
+Use **Media → Video → Upload video**, or paste/drop a video file. Local files are
+embedded before insertion, so JSON, browser autosave, undo, and `.pptist` retain
+the video after closing the page. Each video must be nonempty and at most 50 MiB;
+base64 adds about one third to its stored size. MP4 and WebM are common choices;
+actual codec playback depends on the browser. The server's 200 MiB limit applies
+to the entire saved document, including all embedded media and fonts.
+
+A native `video` element uses the usual ID/geometry fields plus a nonempty `src`,
+boolean `autoplay` (defaults to `false`), and optional `ext` and `poster`. Supply
+a data URL for portable/offline video; remote URLs stay external. Older live
+`blob:` sources are embedded on save. Expired sources reject the save and leave
+the previous file and autosave intact; reimport the original video to recover it.
+PPTX import also embeds its video bytes before applying the imported slides.
+
+## Native audio
+
+Use **Media → Audio → Upload audio**, or paste/drop an audio file. Local files
+are embedded as `data:audio/...;base64,...` before insertion, so JSON save,
+download, browser autosave, undo, and `.pptist` export retain the sound after the
+page is closed. Each local audio file must be nonempty and at most 50 MiB;
+base64 increases its stored size by about one third. MP3, WAV, M4A, and OGG are
+common choices; actual codec playback depends on the browser.
+
+A native `audio` element uses the usual ID/geometry fields plus `src`, `color`,
+`loop`, `autoplay`, and optional `ext` (for example `wav`). Missing `loop` and
+`autoplay` normalize to `false`; `src` must be a nonempty string. Supply a data URL
+for portable/offline documents. Remote URLs remain external. Do not persist
+`blob:` URLs yourself: saving can embed an older URL only while its original
+browser session still owns the bytes. If that URL has expired, saving fails
+without overwriting the previous file; reimport the original sound to recover it.
+
+The player supports play/pause, seek, volume, looping, and per-slide autoplay.
+Leaving the slide stops playback. If the browser blocks autoplay, the player
+reports it and keeps a manual play control. Unsupported or missing audio is
+reported instead of displaying a false playing state.
+
+HTML export retains native audio. PPTX embeds native audio when **Ignore media**
+is disabled (it is enabled by default); PDF and image exports have no sound.
+Audio imported from PPTX is embedded before the imported slides enter the editor.
+This is per-element/per-slide playback, not a synchronized media timeline or
+continuous soundtrack across slides.
+
 ## Automatic slide numbers
 
 The toolbar's **文本框 → 自动页码…** dropdown or **⋯ → 自动页码…** menu
@@ -254,6 +298,21 @@ picker still accepts files up to 100 MiB. Playback-only imports retain the norma
 25 MiB per-page limit. Invalid or oversized data leaves the current document intact.
 Relative or external resources still need to be available to the browser; use a
 self-contained HTML file for reliable offline presentation.
+
+During presentation and HTML playback, unhandled navigation keys in embedded
+pages also control the slideshow. Arrow keys stay with inputs, sliders, editable
+text and page-specific widgets that handle them; Space/Enter still activate
+focused buttons and links. Use PageUp/PageDown to change slides while a control
+owns the arrows, unless the page explicitly consumes those keys. This playback
+bridge does not change saved HTML, editing/PDF previews, or the iframe sandbox.
+
+Playback frames also receive `message` events from `parent` with
+`{ type: 'keytist:playback', active: boolean }`. Use this state to start audio on
+the current slide and pause it when leaving or printing; editor, thumbnail and
+PDF-preview frames do not activate playback. A page may send
+`{ type: 'keytist:playback-ready' }` to request its current state. Autoplay is
+delegated to presentation frames, but browser user-activation policies still
+apply. Keep a manual mute/play control and preserve the user's mute choice.
 
 ## Frozen-state PDF export
 
@@ -360,3 +419,19 @@ available. Explicit Save creates or updates a JSON file; autosave does not
 silently write into the user's filesystem.
 If browser storage is unavailable or full, the indicator shows an error while
 JSON file saving and downloading remain available.
+
+For a controlled local server replacement, the updater may pass the current
+session token through `STUDIO_SESSION_TOKEN` in the replacement process's
+environment. It must be exactly 64 lowercase hexadecimal characters. The server
+consumes the variable without writing it to disk or passing it to child
+processes; normal starts still generate a fresh random token. Keep this token
+in updater memory only, never in commands, logs, documents or release files.
+Retain the same origin, output directory and settings `save-key` so existing
+editors and file bindings remain valid during the replacement.
+
+`SIGTERM` and `SIGINT` stop accepting new requests and close idle connections,
+while active requests finish their save and response. Repeated signals do not
+force-close active uploads. An updater should wait for the old process to exit;
+if it remains busy, stop the upgrade instead of killing an in-progress save.
+For rollback with open editors, retain a server version that supports the same
+token handoff; an older server that ignores this variable will mint a new token.

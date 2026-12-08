@@ -48,14 +48,47 @@ const server = http.createServer(async (req, res) => {
     res.writeHead(403);res.end();return
   }
   fs.stat(filename, (err, stat) => {
+    if (res.destroyed) return
     if (err || !stat.isFile()) {
       res.writeHead(404);res.end('Not found');return
     }
-    res.writeHead(200, {'Content-Type': types[path.extname(filename)] || 'application/octet-stream', 'Cache-Control': 'no-cache', 'X-Content-Type-Options': 'nosniff'})
-    if (req.method === 'HEAD') res.end(); else fs.createReadStream(filename).pipe(res)
+    res.setHeader('Content-Type', types[path.extname(filename)] || 'application/octet-stream')
+    res.setHeader('Cache-Control', 'no-cache')
+    res.setHeader('X-Content-Type-Options', 'nosniff')
+    if (req.method === 'HEAD') res.end()
+    else {
+      const stream = fs.createReadStream(filename)
+      // A resource can disappear or become unreadable after stat succeeded.
+      // Keep that request failure from terminating the editor/save server.
+      stream.on('error', () => {
+        if (res.destroyed) return
+        if (res.headersSent) res.destroy()
+        else {
+          res.writeHead(500, { 'Content-Type': 'text/plain; charset=utf-8', 'Cache-Control': 'no-store' })
+          res.end('Unable to read resource')
+        }
+      })
+      res.on('close', () => stream.destroy())
+      stream.pipe(res)
+    }
   })
 })
 const localFiles = createLocalFilesHandler(fileStore, () => server.address()?.port || port)
+let shuttingDown = false
+const shutdown = () => {
+  if (shuttingDown) return
+  shuttingDown = true
+  // Stop accepting new requests, but let in-flight uploads finish their atomic
+  // file commit and response. Never force-close a socket that may be saving.
+  server.close(error => {
+    if (error) {
+      console.error('Unable to close the local server cleanly.'); process.exitCode = 1
+    }
+  })
+  server.closeIdleConnections()
+}
+process.on('SIGTERM', shutdown)
+process.on('SIGINT', shutdown)
 server.on('error', error => {
   if (error.code === 'EADDRINUSE') {
     console.log(`Keytist 已在 http://127.0.0.1:${port} 运行。`);if (process.argv.includes('--open')) execFile('open', [`http://127.0.0.1:${port}`]);process.exit(0)

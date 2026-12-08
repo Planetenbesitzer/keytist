@@ -28,6 +28,9 @@ const placement = await server.ssrLoadModule('/src/utils/htmlPlacement.ts')
 const pageNumbers = await server.ssrLoadModule('/src/utils/pageNumbers.ts')
 const historySnapshots = await server.ssrLoadModule('/src/utils/historySnapshots.ts')
 const nativeFileRevision = await server.ssrLoadModule('/src/utils/nativeFileRevision.ts')
+const nativeAudio = await server.ssrLoadModule('/src/utils/nativeAudio.ts')
+const nativeVideo = await server.ssrLoadModule('/src/utils/nativeVideo.ts')
+const nativeMedia = await server.ssrLoadModule('/src/utils/nativeMedia.ts')
 
 // Importing reads only title and script metadata. A detached XML DOM keeps the
 // tests inert and never creates a browser/profile, script context or local DB.
@@ -122,6 +125,9 @@ const createHarness = async () => {
     '@/utils/pageNumbers': pageNumbers,
     '@/utils/historySnapshots': historySnapshots,
     '@/utils/nativeFileRevision': nativeFileRevision,
+    '@/utils/nativeAudio': nativeAudio,
+    '@/utils/nativeVideo': nativeVideo,
+    '@/utils/nativeMedia': nativeMedia,
   })
   return {
     html, local, store,

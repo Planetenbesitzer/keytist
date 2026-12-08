@@ -9,7 +9,8 @@
   >
     <div class="background" :style="{ ...backgroundStyle }"></div>
     <HtmlSlide v-if="slide.html" :key="slide.id" :source="slide.html.source" :sourceWidth="slide.html.width" :sourceHeight="slide.html.height"
-      :left="slide.html.left" :top="slide.html.top" :scale="slide.html.scale" :width="viewportSize" :height="viewportSize * viewportRatio" interactive />
+      :left="slide.html.left" :top="slide.html.top" :scale="slide.html.scale" :width="viewportSize" :height="viewportSize * viewportRatio" interactive
+      :keyboardNavigation="!isAudienceMode" :keyboardActive="keyboardActive" :playbackActive="keyboardActive" @presentation-key="forwardPresentationKey" />
     <ScreenElement
       v-for="(element, index) in slide.elements"
       :key="element.id"
@@ -41,7 +42,12 @@ const props = defineProps<{
   manualExitFullscreen: () => void
 }>()
 
-const { viewportRatio, viewportSize } = storeToRefs(useSlidesStore())
+const { viewportRatio, viewportSize, slides, slideIndex } = storeToRefs(useSlidesStore())
+const isAudienceMode = new URLSearchParams(window.location.search).get('mode') === 'audience'
+const keyboardActive = computed(() => slides.value[slideIndex.value]?.id === props.slide.id)
+const forwardPresentationKey = (key: string) => {
+  if (!isAudienceMode && keyboardActive.value) document.dispatchEvent(new KeyboardEvent('keydown', { key, bubbles: true, cancelable: true }))
+}
 
 const background = computed(() => props.slide.background)
 const { backgroundStyle } = useSlideBackgroundStyle(background)

@@ -1,5 +1,6 @@
 import htmlToImageLibrary from 'html-to-image/dist/html-to-image.js?raw'
 import { createHtmlSnapshotAppearance } from './htmlSnapshotAppearance'
+import { embedHtmlSnapshotExtraFonts } from './htmlSnapshotFonts'
 
 export interface HtmlPdfSnapshotOptions {
   token: string
@@ -37,7 +38,7 @@ const snapshotSize = (width: number, height: number, pixelRatio: number) => {
 function installSnapshotBridge(token: string, library: {
   toSvg: (node: HTMLElement, options: Record<string, unknown>) => Promise<string>
   getFontEmbedCSS: (node: HTMLElement, options: Record<string, unknown>) => Promise<string>
-}, createAppearance: typeof createHtmlSnapshotAppearance) {
+}, createAppearance: typeof createHtmlSnapshotAppearance, embedExtraFonts: typeof embedHtmlSnapshotExtraFonts) {
   const requestType = 'keytist:html-pdf-snapshot:request'
   const responseType = 'keytist:html-pdf-snapshot:response'
   const missingImage = 'data:image/x-keytist-pdf-missing,failed'
@@ -116,6 +117,21 @@ function installSnapshotBridge(token: string, library: {
       respond({ error: '此网页正在冻结，请稍后重试。' }); return
     }
     busy = true
+    const deadline = Date.now() + 25000
+    const waitFor = async <T>(operation: Promise<T>): Promise<T> => {
+      let timer: ReturnType<typeof setTimeout> | undefined
+      try {
+        return await Promise.race([
+          operation,
+          new Promise<never>((_, reject) => {
+            timer = setTimeout(() => reject(new Error('网页冻结超时，请检查素材或网络后重试。')), Math.max(0, deadline - Date.now()))
+          }),
+        ])
+      }
+      finally {
+        clearTimeout(timer)
+      }
+    }
     let outputCanvas: HTMLCanvasElement | undefined
     try {
       const { width, height, pixelRatio } = data
@@ -125,8 +141,8 @@ function installSnapshotBridge(token: string, library: {
         throw new Error('网页快照尺寸过大或无效，请降低导出清晰度后重试。')
       }
       if (Math.abs(innerWidth - width) > 1 || Math.abs(innerHeight - height) > 1) throw new Error('网页预览尺寸尚未稳定，请稍后重试。')
-      await document.fonts.ready
-      await prepareImages(document.documentElement)
+      await waitFor(document.fonts.ready)
+      await waitFor(prepareImages(document.documentElement))
       await new Promise<void>(resolve => {
         // A busy overlay can occlude this cross-origin iframe. Some browsers
         // then suspend its animation frames although its DOM is ready to draw.
@@ -138,9 +154,11 @@ function installSnapshotBridge(token: string, library: {
       // Reuse CSS-declared webfonts only for this temporary SVG redraw. There
       // is no system-font lookup or portable-font coverage requirement: an
       // unavailable family such as Cambria Math simply keeps browser fallback.
-      const fontEmbedCSS = await library.getFontEmbedCSS(document.documentElement, {
+      const htmlFontCss = await waitFor(library.getFontEmbedCSS(document.documentElement, {
         imagePlaceholder: missingImage, includeQueryParams: true,
-      })
+      }))
+      const extraFontCss = await waitFor(embedExtraFonts(document.documentElement))
+      const fontEmbedCSS = [htmlFontCss, extraFontCss].filter(Boolean).join('\n')
       if (fontEmbedCSS.includes(missingImage)) throw new Error('网页已加载的字体无法完整读取，未生成字体被替换的快照。')
       const controls = [...document.querySelectorAll('input,textarea,select')].filter(visible).map(element => {
         if (element instanceof HTMLInputElement) return { tag: 'input', value: element.value, checked: element.checked }
@@ -151,7 +169,7 @@ function installSnapshotBridge(token: string, library: {
       // and omits native control pseudo-elements. Pin the current appearance on
       // the detached result, preserving the preview and its running scripts.
       const restoreAppearance = createAppearance(document.documentElement)
-      const svg = await library.toSvg(document.documentElement, {
+      const svg = await waitFor(library.toSvg(document.documentElement, {
         width, height, pixelRatio, canvasWidth: width, canvasHeight: height,
         skipFonts: true, fontEmbedCSS, skipAutoScale: true,
         imagePlaceholder: missingImage, includeQueryParams: true,
@@ -159,8 +177,8 @@ function installSnapshotBridge(token: string, library: {
         onImageErrorHandler: () => {
           throw new Error('网页图片无法冻结，未生成不完整的快照。')
         },
-      })
-      const frozenSvg = await restoreAppearance(svg)
+      }))
+      const frozenSvg = await waitFor(restoreAppearance(svg))
       const markup = decodeURIComponent(frozenSvg.slice(frozenSvg.indexOf(',') + 1))
       if (markup.includes(missingImage)) throw new Error('网页素材未能完整载入，未生成不完整的快照。')
       const parsed = new DOMParser().parseFromString(markup, 'image/svg+xml')
@@ -191,7 +209,7 @@ function installSnapshotBridge(token: string, library: {
         }
         if (urls.some(url => url && !url.startsWith('#') && !url.startsWith('data:'))) throw new Error('网页包含未能嵌入的图片，未生成不完整的快照。')
       }
-      const image = await loadImage(`data:image/svg+xml;charset=utf-8,${encodeURIComponent(new XMLSerializer().serializeToString(parsed))}`)
+      const image = await waitFor(loadImage(`data:image/svg+xml;charset=utf-8,${encodeURIComponent(new XMLSerializer().serializeToString(parsed))}`))
       const canvas = document.createElement('canvas')
       outputCanvas = canvas
       canvas.width = pixelWidth; canvas.height = pixelHeight
@@ -221,7 +239,7 @@ export const buildHtmlPdfSnapshotSource = (source: string, token: string): strin
   const parsed = new DOMParser().parseFromString(source, 'text/html')
   const script = parsed.createElement('script')
   const escapedToken = JSON.stringify(token).replace(/</g, '\\u003c').replace(/\u2028/g, '\\u2028').replace(/\u2029/g, '\\u2029')
-  script.textContent = `(()=>{const previous=window.htmlToImage;const module=undefined,exports=undefined,define=undefined;\n${htmlToImageLibrary}\nconst library=window.htmlToImage;if(previous===undefined)delete window.htmlToImage;else window.htmlToImage=previous;(${installSnapshotBridge.toString()})(${escapedToken},library,${createHtmlSnapshotAppearance.toString()});})()`
+  script.textContent = `(()=>{const previous=window.htmlToImage;const module=undefined,exports=undefined,define=undefined;\n${htmlToImageLibrary}\nconst library=window.htmlToImage;if(previous===undefined)delete window.htmlToImage;else window.htmlToImage=previous;(${installSnapshotBridge.toString()})(${escapedToken},library,${createHtmlSnapshotAppearance.toString()},${embedHtmlSnapshotExtraFonts.toString()});})()`
     .replace(/<\/script/gi, '<\\/script')
   parsed.head.appendChild(script)
   return `<!DOCTYPE html>\n${parsed.documentElement.outerHTML}`

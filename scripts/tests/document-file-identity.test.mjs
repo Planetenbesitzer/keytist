@@ -16,6 +16,21 @@ const nativeRevisionCompiled = ts.transpileModule(nativeRevisionSource, {
 }).outputText
 const nativeRevision = {}
 new Function('exports', nativeRevisionCompiled)(nativeRevision)
+const nativeAudioSource = await readFile(new URL('../../src/utils/nativeAudio.ts', import.meta.url), 'utf8')
+const nativeAudio = {}
+new Function('exports', ts.transpileModule(nativeAudioSource, {
+  compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.CommonJS },
+}).outputText)(nativeAudio)
+const nativeVideoSource = await readFile(new URL('../../src/utils/nativeVideo.ts', import.meta.url), 'utf8')
+const nativeVideo = {}
+new Function('exports', ts.transpileModule(nativeVideoSource, {
+  compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.CommonJS },
+}).outputText)(nativeVideo)
+const nativeMediaSource = await readFile(new URL('../../src/utils/nativeMedia.ts', import.meta.url), 'utf8')
+const nativeMedia = {}
+new Function('require', 'exports', ts.transpileModule(nativeMediaSource, {
+  compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.CommonJS },
+}).outputText)(id => ({ './nativeAudio': nativeAudio, './nativeVideo': nativeVideo }[id]), nativeMedia)
 const clone = value => JSON.parse(JSON.stringify(value))
 const theme = { themeColors: ['#123456'], backgroundColor: '#fff', fontColor: '#000', fontName: 'Arial', outline: {}, shadow: {} }
 const documentFor = (title = 'tevworkshop_v2', slideId = title) => ({
@@ -149,6 +164,9 @@ const createHarness = async ({ storage = storageFor(), native = true, serverUnav
     '@/utils/pageNumbers': { synchronizeAutoPageNumbers: value => value },
     '@/utils/historySnapshots': { flushPendingHistorySnapshots: async () => {} },
     '@/utils/nativeFileRevision': nativeRevision,
+    '@/utils/nativeAudio': nativeAudio,
+    '@/utils/nativeVideo': nativeVideo,
+    '@/utils/nativeMedia': nativeMedia,
   }
   const exports = {}
   new Function('require', 'exports', 'window', 'document', compiled)(id => {
@@ -661,6 +679,303 @@ test('a failed text read preserves the previous document and subsequent native S
     assert.equal(original.writes.length, 1)
     assert.equal(original.writes[0].slides[0].id, 'DiFF-content')
     assert.equal(h.calls.server.length, 0)
+  }
+  finally {
+    await h.close()
+  }
+})
+
+// A small valid PCM WAV keeps the persistence tests independent of sample decks.
+const audioBytes = Buffer.alloc(60)
+audioBytes.write('RIFF', 0); audioBytes.writeUInt32LE(52, 4); audioBytes.write('WAVEfmt ', 8)
+audioBytes.writeUInt32LE(16, 16); audioBytes.writeUInt16LE(1, 20); audioBytes.writeUInt16LE(1, 22)
+audioBytes.writeUInt32LE(8000, 24); audioBytes.writeUInt32LE(16000, 28)
+audioBytes.writeUInt16LE(2, 32); audioBytes.writeUInt16LE(16, 34); audioBytes.write('data', 36); audioBytes.writeUInt32LE(16, 40)
+for (let index = 0; index < 8; index++) audioBytes.writeInt16LE(index % 2 ? 1000 : -1000, 44 + index * 2)
+const audioDocument = src => {
+  const document = documentFor('Audio fixture', 'audio-slide')
+  document.slides[0].elements = [{ id: 'sound', type: 'audio', src, ext: 'wav', left: 20, top: 20, width: 50, height: 50, rotate: 0, fixedRatio: true, color: '#123456', autoplay: true, loop: true }]
+  return document
+}
+const assertAudioBytes = async document => {
+  const element = document.slides[0].elements[0]
+  assert.match(element.src, /^data:audio\/wav;base64,/)
+  assert.deepEqual(Buffer.from(await (await fetch(element.src)).arrayBuffer()), audioBytes)
+  assert.equal(element.autoplay, true)
+  assert.equal(element.loop, true)
+}
+
+test('an uploaded audio file survives native JSON save and reopening in a fresh service', async () => {
+  const first = await createHarness()
+  const handle = handleFor('audio-copy.json', documentFor('Temporary copy'))
+  let reopened
+  try {
+    first.chooseOpen(handle)
+    await first.api.openLocalDocumentPicker()
+    const encoded = await nativeAudio.readAudioFile(new File([audioBytes], 'voice.wav', { type: 'audio/wav' }))
+    first.store.$patch({ slides: audioDocument(encoded.src).slides })
+    await first.api.saveLocalDocumentFile()
+    await first.close()
+    assert.equal(handle.writes.length, 1)
+    reopened = await createHarness()
+    await reopened.api.openLocalDocumentFile(await handle.getFile())
+    await assertAudioBytes(reopened.api.getLocalDocument())
+    assert.equal(reopened.api.getLocalDocument().title, 'audio-copy')
+  }
+  finally {
+    await first.close(); await reopened?.close()
+  }
+})
+
+test('legacy live blob audio is embedded in native files before its original URL disappears', async () => {
+  const url = URL.createObjectURL(new Blob([audioBytes], { type: 'audio/wav' }))
+  const first = await createHarness()
+  const handle = handleFor('legacy-audio-copy.json', audioDocument(url))
+  let reopened
+  try {
+    first.chooseOpen(handle)
+    await first.api.openLocalDocumentPicker()
+    await first.api.saveLocalDocumentFile()
+    await first.close()
+    URL.revokeObjectURL(url)
+    await assert.rejects(fetch(url), /fetch failed/)
+    reopened = await createHarness()
+    await reopened.api.openLocalDocumentFile(await handle.getFile())
+    await assertAudioBytes(reopened.api.getLocalDocument())
+    assert.equal(handle.writes.length, 1)
+  }
+  finally {
+    URL.revokeObjectURL(url)
+    await first.close(); await reopened?.close()
+  }
+})
+
+test('autosaved audio restores from IndexedDB in a new service after the creator URL is revoked', async () => {
+  const url = URL.createObjectURL(new Blob([audioBytes], { type: 'audio/wav' }))
+  const storage = storageFor(), first = await createHarness({ storage })
+  let restored
+  try {
+    await first.api.loadLocalDocument(audioDocument(url))
+    await first.api.flushLocalDocument()
+    await first.close()
+    URL.revokeObjectURL(url)
+    restored = await createHarness({ storage })
+    assert.equal(restored.api.localDocumentState.restored, true)
+    await assertAudioBytes(restored.api.getLocalDocument())
+    assert.equal(first.calls.server.length + first.calls.downloads.length, 0, 'Autosave does not require a manual file save')
+  }
+  finally {
+    URL.revokeObjectURL(url)
+    // The closed service still holds the legacy URL; avoid flushing it over the
+    // successfully restored record after its URL has been released.
+    await restored?.close()
+  }
+})
+
+test('JSON download includes the audio bytes instead of depending on its original browser session', async () => {
+  const url = URL.createObjectURL(new Blob([audioBytes], { type: 'audio/wav' }))
+  const first = await createHarness({ native: false })
+  let reopened
+  try {
+    await first.api.loadLocalDocument(audioDocument(url))
+    await first.api.downloadLocalDocument()
+    await first.close()
+    assert.equal(first.calls.downloads.length, 1)
+    const download = first.calls.downloads[0]
+    URL.revokeObjectURL(url)
+    reopened = await createHarness({ native: false })
+    await reopened.api.openLocalDocumentFile(new File([download.blob], download.name, { type: 'application/json' }))
+    await assertAudioBytes(reopened.api.getLocalDocument())
+    assert.equal(first.calls.server.length, 0)
+  }
+  finally {
+    URL.revokeObjectURL(url)
+    await first.close(); await reopened?.close()
+  }
+})
+
+test('the local-server save path receives a portable audio snapshot and retains the live editor source', async () => {
+  const url = URL.createObjectURL(new Blob([audioBytes], { type: 'audio/wav' }))
+  const h = await createHarness({ native: false })
+  try {
+    await h.api.loadLocalDocument(audioDocument(url))
+    const result = await h.api.saveLocalDocumentFile()
+    assert.equal(result.method, 'server')
+    assert.equal(h.calls.server.length, 1)
+    assert.equal(h.api.getLocalDocument().slides[0].elements[0].src, url)
+    await h.close()
+    URL.revokeObjectURL(url)
+    await assertAudioBytes(h.calls.server[0].document)
+    assert.equal(h.calls.downloads.length, 0)
+  }
+  finally {
+    URL.revokeObjectURL(url)
+    await h.close()
+  }
+})
+
+test('expired audio prevents save, autosave and download without replacing an intact native file', async () => {
+  const h = await createHarness()
+  const handle = handleFor('safe-copy.json', documentFor('Original content'))
+  const url = URL.createObjectURL(new Blob([audioBytes], { type: 'audio/wav' }))
+  try {
+    h.chooseOpen(handle)
+    await h.api.openLocalDocumentPicker()
+    const originalContents = handle.contents, originalRecord = clone(h.storage.record.document)
+    const baseline = h.storage.record.nativeFileRevision, savedAt = h.api.localDocumentState.fileSavedAt
+    h.store.$patch({ slides: audioDocument(url).slides })
+    URL.revokeObjectURL(url)
+    await assert.rejects(h.api.saveLocalDocumentFile(), /临时地址已失效.*重新导入/)
+    await assert.rejects(h.api.flushLocalDocument(), /临时地址已失效.*重新导入/)
+    await assert.rejects(h.api.downloadLocalDocument(), /临时地址已失效.*重新导入/)
+    assert.equal(handle.contents, originalContents)
+    assert.equal(handle.writableCount, 0)
+    assert.deepEqual(h.storage.record.document, originalRecord)
+    assert.equal(h.storage.record.nativeFileRevision, baseline)
+    assert.equal(h.api.localDocumentState.fileSavedAt, savedAt)
+    assert.match(h.api.localDocumentState.error, /自动保存失败.*音频/)
+    assert.equal(h.api.localDocumentState.pending, true)
+    assert.equal(h.calls.server.length + h.calls.downloads.length, 0)
+  }
+  finally {
+    URL.revokeObjectURL(url)
+    await h.close()
+  }
+})
+
+test('opening malformed audio rejects the whole import before replacing the current document', async () => {
+  const h = await createHarness()
+  try {
+    const before = h.api.getLocalDocument()
+    for (const invalid of [{ src: '' }, { autoplay: 'yes' }, { loop: 1 }, { ext: 7 }]) {
+      const document = audioDocument('https://example.test/voice.wav')
+      Object.assign(document.slides[0].elements[0], invalid)
+      await assert.rejects(h.api.openLocalDocumentFile(new File([JSON.stringify(document)], 'bad-audio-copy.json')), /音频/)
+      assert.deepEqual(h.api.getLocalDocument(), before)
+    }
+  }
+  finally {
+    await h.close()
+  }
+})
+
+const videoBytes = Buffer.from('MP4 byte preservation fixture')
+const videoDocument = src => {
+  const document = documentFor('Video fixture', 'video-slide')
+  document.slides[0].elements = [{ id: 'movie', type: 'video', src, ext: 'mp4', left: 20, top: 20, width: 100, height: 80, rotate: 0, autoplay: false }]
+  return document
+}
+const assertVideoBytes = async document => {
+  const element = document.slides[0].elements[0]
+  assert.match(element.src, /^data:video\/mp4;base64,/)
+  assert.deepEqual(Buffer.from(await (await fetch(element.src)).arrayBuffer()), videoBytes)
+}
+
+test('legacy video survives native save, download and autosave after its object URL expires', async () => {
+  const url = URL.createObjectURL(new Blob([videoBytes], { type: 'video/mp4' }))
+  const first = await createHarness()
+  const handle = handleFor('video-copy.json', videoDocument(url))
+  let reopened, restored
+  try {
+    first.chooseOpen(handle)
+    await first.api.openLocalDocumentPicker()
+    await first.api.saveLocalDocumentFile()
+    await first.api.downloadLocalDocument()
+    await first.close()
+    URL.revokeObjectURL(url)
+    reopened = await createHarness()
+    await reopened.api.openLocalDocumentFile(await handle.getFile())
+    await assertVideoBytes(reopened.api.getLocalDocument())
+    restored = await createHarness({ storage: first.storage })
+    await assertVideoBytes(restored.api.getLocalDocument())
+    await assertVideoBytes(JSON.parse(await first.calls.downloads[0].blob.text()))
+    assert.equal(first.api.getLocalDocument().slides[0].elements[0].src, url, 'Detached saves preserve the live document')
+  }
+  finally {
+    URL.revokeObjectURL(url)
+    await reopened?.close(); await restored?.close()
+  }
+})
+
+test('expired video cannot overwrite a native file or the last intact autosave', async () => {
+  const h = await createHarness()
+  const handle = handleFor('safe-video-copy.json', documentFor('Original content'))
+  const url = URL.createObjectURL(new Blob([videoBytes], { type: 'video/mp4' }))
+  try {
+    h.chooseOpen(handle)
+    await h.api.openLocalDocumentPicker()
+    const originalContents = handle.contents, originalRecord = clone(h.storage.record.document)
+    h.store.$patch({ slides: videoDocument(url).slides })
+    URL.revokeObjectURL(url)
+    await assert.rejects(h.api.saveLocalDocumentFile(), /视频临时地址已失效/)
+    await assert.rejects(h.api.flushLocalDocument(), /视频临时地址已失效/)
+    await assert.rejects(h.api.downloadLocalDocument(), /视频临时地址已失效/)
+    assert.equal(handle.contents, originalContents)
+    assert.equal(handle.writableCount, 0)
+    assert.deepEqual(h.storage.record.document, originalRecord)
+    assert.equal(h.calls.server.length + h.calls.downloads.length, 0)
+  }
+  finally {
+    URL.revokeObjectURL(url)
+    await h.close()
+  }
+})
+
+const nativeObjectDocument = element => {
+  const document = documentFor('Native object fixture', 'native-object-slide')
+  document.slides[0].elements = [{ id: 'native-object', left: 20, top: 20, width: 100, height: 80, rotate: 0, ...element }]
+  return document
+}
+const validNativeObjects = [
+  { type: 'shape', viewBox: [100, 80], path: 'M 0 0 L 100 0 L 100 80 Z', fill: '#123456' },
+  { type: 'chart', chartType: 'bar', themeColors: ['#123456'], data: { labels: ['A'], legends: ['Series'], series: [[1]] } },
+  { type: 'table', colWidths: [1], cellMinHeight: 24, outline: {}, data: [[{ id: 'cell', rowspan: 1, colspan: 1, text: 'A' }]] },
+]
+
+test('missing native render fields reject imports before changing document, binding or autosave', async () => {
+  const h = await createHarness()
+  const handle = handleFor('intact-native.json', documentFor('Original content'))
+  try {
+    h.chooseOpen(handle)
+    await h.api.openLocalDocumentPicker()
+    const before = h.api.getLocalDocument(), record = clone(h.storage.record.document)
+    const malformed = [
+      { type: 'shape' }, { ...validNativeObjects[0], viewBox: [0, 80] },
+      { type: 'chart' }, { ...validNativeObjects[1], data: { labels: [], legends: [], series: [null] } },
+      { ...validNativeObjects[1], chartType: 'pie', data: { labels: [], legends: [], series: [] } },
+      { type: 'table' }, { ...validNativeObjects[2], data: [[null]] },
+      { ...validNativeObjects[2], colWidths: [] },
+    ]
+    for (const element of malformed) {
+      const document = nativeObjectDocument(element)
+      assert.throws(() => h.api.loadLocalDocument(document), /形状|图表|表格/)
+      await assert.rejects(h.api.openLocalDocumentFile(new File([JSON.stringify(document)], 'malformed.json')), /形状|图表|表格/)
+      assert.deepEqual(h.api.getLocalDocument(), before)
+      assert.deepEqual(h.storage.record.document, record)
+      assert.equal(h.api.localDocumentState.fileName, 'intact-native.json')
+    }
+    await h.api.saveLocalDocumentFile()
+    assert.equal(handle.writes.length, 1)
+    assert.deepEqual(handle.writes[0], before)
+  }
+  finally {
+    await h.close()
+  }
+})
+
+test('valid legacy shapes, charts and merged-table data keep their fields and metadata', async () => {
+  const mergedTable = {
+    ...validNativeObjects[2], colWidths: [0.4, 0.6],
+    data: [[{ id: 'merged', rowspan: 1, colspan: 2, text: 'Merged' }, { id: 'hidden', rowspan: 1, colspan: 1, text: '' }]],
+  }
+  const h = await createHarness()
+  try {
+    for (const element of [...validNativeObjects, mergedTable]) {
+      const document = nativeObjectDocument({ ...element, legacyMetadata: { retain: true } })
+      await h.api.loadLocalDocument(document)
+      assert.deepEqual(h.api.getLocalDocument(), document)
+      assert.deepEqual(h.storage.record.document, document)
+    }
   }
   finally {
     await h.close()

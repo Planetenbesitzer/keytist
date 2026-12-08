@@ -1,5 +1,12 @@
 /** English translations of application-owned interface strings. */
 export const englishMessages: Record<string, string> = {
+  '正在读取音频…': 'Reading audio…',
+  '正在读取视频…': 'Reading video…',
+  '本地视频随文稿保存，单个文件不超过 50 MiB。': 'Local video is saved with the document. Maximum 50 MiB per file.',
+  '本地音频随文稿保存，单个文件不超过 50 MiB。': 'Local audio is saved with the document. Maximum 50 MiB per file.',
+  '浏览器阻止了音频播放，请点击播放按钮重试。': 'Audio playback was blocked by the browser. Click Play to try again.',
+  '音频播放失败，请检查文件格式或重新导入。': 'Audio playback failed. Check the file format or import it again.',
+  '音频加载失败，请检查文件或重新导入。': 'Audio could not be loaded. Check the file or import it again.',
   ' / 斜体': ' / Italic',
   '1-垂直：': '1 · Vertical:',
   '1-水平：': '1 · Horizontal:',
@@ -1466,6 +1473,9 @@ export const englishMessages: Record<string, string> = {
   '无法准备 PDF 画面，请重试。': 'Could not prepare the PDF frame. Please retry.',
   '正在冻结当前画面…': 'Freezing the current frame…',
   '冻结画面失败，请重试。': 'Could not freeze the frame. Please retry.',
+  '当前页已冻结 {0} 帧；预览和原文稿保持不变。': '{0} frames frozen on this slide. The preview and original presentation are unchanged.',
+  'PDF 画面准备超时，请检查字体、图片或网页素材后重试。': 'Preparing the PDF frame timed out. Check the fonts, images or webpage assets and retry.',
+  '网页冻结超时，请检查素材或网络后重试。': 'Freezing the webpage timed out. Check its assets or network connection and retry.',
   '正在准备画面 {0}/{1}…': 'Preparing frame {0}/{1}…',
   '正在生成 PDF {0}/{1}…': 'Creating PDF {0}/{1}…',
   'PDF 生成失败，请重试。': 'Could not create the PDF. Please retry.',

@@ -11,6 +11,8 @@ import useAddSlidesOrElements from '@/hooks/useAddSlidesOrElements'
 import useSlideHandler from '@/hooks/useSlideHandler'
 import useHistorySnapshot from './useHistorySnapshot'
 import message from '@/utils/message'
+import { getAudioExtension } from '@/utils/nativeAudio'
+import { embedMediaSources } from '@/utils/nativeMedia'
 import { getSvgPathRange, toPoints } from '@/utils/svgPathParser'
 import { loadGoogleFonts } from '@/utils/font'
 import type {
@@ -684,13 +686,11 @@ export default () => {
       let ratio = 96 / 72
       const width = json.size.width
       const height = json.size.height
+      const importedThemeColors = json.themeColors
 
       const aspectRatio = getAspectRatio(width, height)
       
       if (fixedViewport) ratio = 1000 / width
-      else slidesStore.setViewportSize(width * ratio)
-
-      slidesStore.setTheme({ themeColors: json.themeColors })
 
       const slides: Slide[] = []
       for (const item of json.slides) {
@@ -891,13 +891,14 @@ export default () => {
                 type: 'audio',
                 id: nanoid(10),
                 src: el.blob,
+                ext: getAudioExtension(el.ref),
                 width: el.width,
                 height: el.height,
                 left: el.left,
                 top: el.top,
                 rotate: 0,
                 fixedRatio: false,
-                color: theme.value.themeColors[0],
+                color: importedThemeColors[0],
                 loop: false,
                 autoplay: false,
               })
@@ -1288,7 +1289,7 @@ export default () => {
                 left: el.left,
                 top: el.top,
                 rotate: 0,
-                themeColors: el.colors.length ? el.colors : theme.value.themeColors,
+                themeColors: el.colors.length ? el.colors : importedThemeColors,
                 textColor: theme.value.fontColor,
                 data: {
                   labels,
@@ -1352,6 +1353,24 @@ export default () => {
         parseElements([...item.elements, ...item.layoutElements])
         slides.push(slide)
       }
+
+      // PPTX parsing supplies temporary media URLs. Embed them before any slide
+      // enters the editor, so undo and autosave also keep the media bytes.
+      const mediaUrls = [...new Set(slides.flatMap(slide => slide.elements.filter(element => (element.type === 'audio' || element.type === 'video') && element.src.startsWith('blob:')).map(element => (element as { src: string }).src)))]
+      try {
+        await embedMediaSources({ slides })
+      }
+      catch (error) {
+        exporting.value = false
+        message.error(error instanceof Error ? error.message : '无法读取媒体文件，请重新选择文件。')
+        return
+      }
+      finally {
+        for (const url of mediaUrls) URL.revokeObjectURL(url)
+      }
+
+      if (!fixedViewport) slidesStore.setViewportSize(width * ratio)
+      slidesStore.setTheme({ themeColors: importedThemeColors })
 
       if (cover) {
         slidesStore.updateSlideIndex(0)

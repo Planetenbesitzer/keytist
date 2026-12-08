@@ -7,6 +7,7 @@ import { fileURLToPath } from 'node:url'
 import { execFile } from 'node:child_process'
 import { promisify } from 'node:util'
 import JSZip from 'jszip'
+import { publicExampleFiles } from './public-examples.mjs'
 
 const run = promisify(execFile)
 const root = fileURLToPath(new URL('../', import.meta.url))
@@ -50,7 +51,7 @@ async function buildShareVariant() {
   await fs.writeFile(metadataFile, JSON.stringify(metadata) + '\n')
   const schemaFile = path.join(bundle, 'doc/AI_PPT_SCHEMA.md')
   await fs.writeFile(schemaFile, (await fs.readFile(schemaFile, 'utf8')).split('\n').filter(line => !line.includes('`MiSans`')).join('\n'))
-  await fs.writeFile(path.join(bundle, '分享包说明.md'), '# 分享包说明\n\n本包包含完整源码和根据随包源码重新构建的应用。为避免转分发来源不明的字体文件，分享包没有附带上游的阿里巴巴普惠体与 MiSans，两者的预置菜单项也已移除。Helvetica Neue、Times New Roman、Apple Chancery、Arial 等常用系统字体的选择方式不变，可继续导入接收者自己的字体文件。其余预置字体及依赖的许可材料见 doc/THIRD_PARTY_NOTICES.md 和 doc/third-party/。\n\n包内不含发送者的个人文稿、浏览器数据、本机系统字体、local-fonts 目录、Git 历史或 node_modules。启动时会仅为接收者本机字体生成小型目录与文件链接，不复制整套系统字体；发布 HTML 时自动携带所需的英文和公式字体，暂不额外打包中文字库。中文仍保留，使用播放设备字体，字形和换行可能不同；文稿和网页本来已内嵌的字体资源仍会保留。无法取得所需英文字体或数学字符时会提示处理。Node.js 运行环境需自行安装；有了 Node.js 即可直接启动，无需安装项目依赖。\n')
+  await fs.writeFile(path.join(bundle, '分享包说明.md'), '# 分享包说明\n\n本包包含完整源码和根据随包源码重新构建的应用。为避免转分发来源不明的字体文件，分享包没有附带上游的阿里巴巴普惠体与 MiSans，两者的预置菜单项也已移除。Helvetica Neue、Times New Roman、Apple Chancery、Arial 等常用系统字体的选择方式不变，可继续导入接收者自己的字体文件。其余预置字体及依赖的许可材料见 doc/THIRD_PARTY_NOTICES.md 和 doc/third-party/。\n\n包内仅附带 examples/README.md 列明的公开样例，不含其他个人文稿、浏览器数据、本机系统字体、local-fonts 目录、Git 历史或 node_modules。启动时会仅为接收者本机字体生成小型目录与文件链接，不复制整套系统字体；发布 HTML 时自动携带所需的英文和公式字体，暂不额外打包中文字库。中文仍保留，使用播放设备字体，字形和换行可能不同；文稿和网页本来已内嵌的字体资源仍会保留。无法取得所需英文字体或数学字符时会提示处理。Node.js 运行环境需自行安装；有了 Node.js 即可直接启动，无需安装项目依赖。\n')
   const link = path.join(bundle, 'node_modules')
   await fs.symlink(path.join(root, 'node_modules'), link, 'dir')
   try {
@@ -145,7 +146,7 @@ try {
   const files = ['AGENTS.md', 'LICENSE', 'README.md', 'README_zh.md', '开始使用.md', 'package.json', 'package-lock.json', 'index.html', 'env.d.ts', 'vite.config.ts', 'tsconfig.app.json', 'tsconfig.json', 'tsconfig.node.json', 'components.d.ts', '.gitignore', '.eslintrc.cjs', 'commitlint.config.cjs', '启动 Keytist.command', '安装到应用程序.command', 'Start Keytist.bat', 'start-keytist.sh']
   for (const name of files) await fs.copyFile(path.join(root, name), path.join(bundle, name))
   await fs.mkdir(path.join(bundle, 'examples'))
-  for (const name of ['我的第一份演示.json', 'HTML演示示例.html']) await fs.copyFile(path.join(root, 'examples', name), path.join(bundle, 'examples', name))
+  for (const name of publicExampleFiles) await fs.copyFile(path.join(root, 'examples', name), path.join(bundle, 'examples', name))
   for (const name of ['启动 Keytist.command', '安装到应用程序.command', 'start-keytist.sh', 'scripts/install-macos-app.sh']) await fs.chmod(path.join(bundle, name), 0o755)
   await buildShareVariant()
   const dependencyCount = await dependencyLicenses()

@@ -96,7 +96,7 @@ test('manual startup and an explicitly configured launcher preserve save keys fo
     const settingsDirectory = directories(home).settings
     await fs.mkdir(outputDirectory, { recursive: true })
     const manual = await createLocalFileStore({ home, env: {} })
-    assert.equal(manual.outputDirectory, outputDirectory)
+    assert.equal(manual.outputDirectory, await fs.realpath(outputDirectory))
     const initial = await manual.save('case.json', Buffer.from('before'))
     const launcher = await createLocalFileStore({ home, env: {}, outputDirectory, settingsDirectory })
     const updated = await launcher.save('case.json', Buffer.from('after'), initial)

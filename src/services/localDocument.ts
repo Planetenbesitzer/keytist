@@ -13,6 +13,9 @@ import { normalizeImageShadow } from '@/utils/imageShadow'
 import { normalizeHtmlSlide, parseHtmlDocumentAsync, type ImportHtmlOptions, type HtmlViewport } from '@/services/htmlDocument'
 import { getPageNumberText, inheritAutoPageNumbers, normalizeAutomaticPageNumberConfig, synchronizeAutoPageNumbers } from '@/utils/pageNumbers'
 import { flushPendingHistorySnapshots } from '@/utils/historySnapshots'
+import { normalizeAudioElement } from '@/utils/nativeAudio'
+import { normalizeVideoElement } from '@/utils/nativeVideo'
+import { embedMediaSources } from '@/utils/nativeMedia'
 
 /** Native document data. The original PPTist fields remain directly editable. */
 export interface LocalDocument {
@@ -163,6 +166,23 @@ export const normalizeLocalDocument = (input: unknown): LocalDocument => {
       }
       if (element.type === 'text' && typeof element.content !== 'string') throw new Error(`文本框 ${element.id} 缺少 HTML content。`)
       if (element.type === 'text') element.content = normalizeInlineMathHTML(element.content as string)
+      // These fields are dereferenced during rendering. Reject malformed native
+      // objects before replacing the canvas, history, file binding or autosave.
+      if (element.type === 'shape') {
+        if (!Array.isArray(element.viewBox) || element.viewBox.length !== 2 || !element.viewBox.every(positiveNumber)) throw new Error(`形状 ${element.id} 缺少有效的 viewBox 坐标范围。`)
+        if (typeof element.path !== 'string') throw new Error(`形状 ${element.id} 缺少 SVG path。`)
+      }
+      if (element.type === 'chart') {
+        const chart = element.data
+        if (!isObject(chart) || !Array.isArray(chart.labels) || !Array.isArray(chart.legends) || !Array.isArray(chart.series) || chart.series.some(series => !Array.isArray(series))) throw new Error(`图表 ${element.id} 缺少有效的 data.labels、data.legends 或 data.series。`)
+        if (['pie', 'ring', 'scatter'].includes(String(element.chartType)) && !chart.series.length) throw new Error(`图表 ${element.id} 至少需要一组 series 数据。`)
+        if (!Array.isArray(element.themeColors) || !element.themeColors.length || element.themeColors.some(color => typeof color !== 'string')) throw new Error(`图表 ${element.id} 缺少有效的 themeColors。`)
+      }
+      if (element.type === 'table') {
+        if (!Array.isArray(element.data) || element.data.some(row => !Array.isArray(row) || row.some(cell => !isObject(cell) || typeof cell.text !== 'string'))) throw new Error(`表格 ${element.id} 缺少有效的 data 行和单元格文本。`)
+        if (!Array.isArray(element.colWidths) || !element.colWidths.length || element.colWidths.some(width => typeof width !== 'number' || !Number.isFinite(width) || width < 0)) throw new Error(`表格 ${element.id} 缺少有效的 colWidths。`)
+        if (!isObject(element.outline)) throw new Error(`表格 ${element.id} 缺少 outline 设置。`)
+      }
       if (element.autoPageNumber !== undefined) {
         if (element.type !== 'text') throw new Error(`元素 ${element.id} 的自动页码只能用于文本框。`)
         normalizeAutomaticPageNumberConfig(element.autoPageNumber)
@@ -174,6 +194,8 @@ export const normalizeLocalDocument = (input: unknown): LocalDocument => {
         if (typeof element.src !== 'string') throw new Error(`图片 ${element.id} 缺少 src。`)
         if (element.shadow !== undefined) element.shadow = normalizeImageShadow(element.shadow)
       }
+      if (element.type === 'audio') normalizeAudioElement(element)
+      if (element.type === 'video') normalizeVideoElement(element)
       if (element.type === 'latex') {
         if (typeof element.latex !== 'string' || !element.latex.trim()) throw new Error(`公式 ${element.id} 缺少非空 LaTeX 源码。`)
         // LaTeX is authoritative: agent JSON edits must never retain a stale or
@@ -239,6 +261,7 @@ export const flushLocalDocument = (): Promise<void> => {
   queuedWrites++
   pendingWrite = pendingWrite.catch(() => undefined).then(async () => {
     try {
+      await embedMediaSources(record.document)
       try {
         await documentDatabase.documents.put(record)
       }
@@ -389,15 +412,21 @@ const documentFilename = () => {
   return `${name}.json`
 }
 
-export const downloadLocalDocument = () => {
-  const blob = new Blob([JSON.stringify(getLocalDocument(), null, 2)], { type: 'application/json;charset=utf-8' })
-  saveAs(blob, documentFilename())
+export const downloadLocalDocument = async () => {
+  const document = getLocalDocument()
+  const filename = documentFilename()
+  await embedMediaSources(document)
+  const blob = new Blob([JSON.stringify(document, null, 2)], { type: 'application/json;charset=utf-8' })
+  saveAs(blob, filename)
 }
 
 const writeLocalDocumentFile = async (options: { saveAs?: boolean }, nativeSelection?: Promise<SelectedDocumentFile>) => {
   const session = documentSession
-  const contents = JSON.stringify(getLocalDocument(), null, 2)
+  const document = getLocalDocument()
   const suggestedName = options.saveAs ? documentFilename() : localDocumentState.fileName || documentFilename()
+  await embedMediaSources(document)
+  if (session !== documentSession) throw new Error('文稿已切换，请保存当前文稿。')
+  const contents = JSON.stringify(document, null, 2)
   const selected = options.saveAs || localDocumentState.needsSaveTarget ? await nativeSelection : undefined
   let target = options.saveAs || localDocumentState.needsSaveTarget ? selected?.handle : fileHandle
   let expectedRevision = selected?.revision ?? nativeFileRevision

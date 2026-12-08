@@ -87,6 +87,16 @@ async function durableSecret(settingsDirectory) {
 }
 
 export async function createLocalFileStore(options = {}) {
+  // A controlled local upgrade may hand the current random session token to
+  // its replacement process so already-open editors can keep saving. Normal
+  // starts still generate a fresh token; the handoff never changes save-key.
+  const env = options.env ?? process.env
+  const sessionToken = env.STUDIO_SESSION_TOKEN
+  if (sessionToken !== undefined && (typeof sessionToken !== 'string' || !/^[a-f0-9]{64}$/.test(sessionToken))) {
+    throw new Error('STUDIO_SESSION_TOKEN must contain exactly 64 lowercase hexadecimal characters.')
+  }
+  // Do not pass this one-time handoff to child processes (for example `open`).
+  if (env === process.env) delete process.env.STUDIO_SESSION_TOKEN
   const { outputDirectory: configuredDirectory, settingsDirectory } = resolveLocalFileDirectories(options)
   const maxBytes = options.maxBytes || MAX_FILE_BYTES
   await fs.mkdir(configuredDirectory, { recursive: true, mode: 0o700 })
@@ -94,7 +104,7 @@ export async function createLocalFileStore(options = {}) {
   const directoryStat = await fs.lstat(configuredDirectory)
   if (!directoryStat.isDirectory() || directoryStat.isSymbolicLink()) throw new Error('输出目录不能通过符号链接指向其他位置。')
   const secret = await durableSecret(settingsDirectory)
-  const token = crypto.randomBytes(32).toString('hex')
+  const token = sessionToken ?? crypto.randomBytes(32).toString('hex')
   const locks = new Map()
   const fileKey = name => crypto.createHmac('sha256', secret).update(`SlideStudio:1\0${outputDirectory}\0${name}`).digest('base64url')
   const assertDirectory = async () => {

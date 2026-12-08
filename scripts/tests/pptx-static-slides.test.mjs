@@ -21,6 +21,9 @@ const loadUtility = async relative => {
 const { prepareStaticPptxSlides, getPptxHtmlOmissions } = await loadUtility('src/utils/pptxStaticSlides.ts')
 const { toAST } = await loadUtility('src/utils/htmlParser/index.ts')
 const { toPoints } = await loadUtility('src/utils/svgPathParser.ts')
+const { getAudioExtension } = await loadUtility('src/utils/nativeAudio.ts')
+const { getVideoExtension } = await loadUtility('src/utils/nativeVideo.ts')
+const { embedMediaSources } = await loadUtility('src/utils/nativeMedia.ts')
 const png = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aT5kAAAAASUVORK5CYII='
 const text = (id, content, extra = {}) => ({
   id, type: 'text', left: 40, top: 30, width: 400, height: 60, rotate: 0,
@@ -63,7 +66,7 @@ test('PPTX omission notice counts only the selected webpages and identifies blan
   assert.deepEqual(getPptxHtmlOmissions([slides[3]]), { embeddedPageCount: 0, webOnlyPageCount: 0 })
 })
 
-test('production PPTX writer keeps mixed-page native text, pictures, equations, shapes and blank page order', async () => {
+const createPptxWriter = async () => {
   const source = await fs.readFile(path.join(root, 'src/hooks/useExport.ts'), 'utf8')
   const ast = ts.createSourceFile('useExport.ts', source, ts.ScriptTarget.Latest, true)
   const variable = name => {
@@ -84,14 +87,19 @@ test('production PPTX writer keeps mixed-page native text, pictures, equations, 
   `
   const compiled = ts.transpileModule(moduleSource, { compilerOptions: { target: ts.ScriptTarget.ES2022 } }).outputText
   const imageSources = []
-  const writer = new Function('pptxgen', 'tinycolor', 'toAST', 'toPoints', 'preparePptxImageSource', 'preparePptxImageShadow', 'preparePptxInlineMathText', compiled)(
-    PptxGenJS, tinycolor, toAST, toPoints,
+  const writer = new Function('pptxgen', 'tinycolor', 'toAST', 'toPoints', 'getAudioExtension', 'getVideoExtension', 'embedMediaSources', 'preparePptxImageSource', 'preparePptxImageShadow', 'preparePptxInlineMathText', compiled)(
+    PptxGenJS, tinycolor, toAST, toPoints, getAudioExtension, getVideoExtension, embedMediaSources,
     source => {
       imageSources.push(source); return Promise.resolve(source)
     },
     () => Promise.resolve(null),
     element => Promise.resolve(element.id === 'equation' ? { dataUrl: png, left: 40, top: 130, width: 150, height: 50, rotate: 0 } : null),
   )
+  return { writer, imageSources }
+}
+
+test('production PPTX writer keeps mixed-page native text, pictures, equations, shapes and blank page order', async () => {
+  const { writer, imageSources } = await createPptxWriter()
   const slides = deepFreeze([
     { id: 'cover', elements: [text('cover-text', 'COVER')] },
     { id: 'mixed', html, background: { type: 'solid', color: '#aabbcc' }, elements: [
@@ -121,4 +129,59 @@ test('production PPTX writer keeps mixed-page native text, pictures, equations, 
   for (const page of pages) assert.equal(/WEB_ONLY_CONTENT|DO_NOT_EXECUTE_OR_EXPORT/.test(page), false)
   assert.deepEqual(imageSources, [png])
   assert.equal(JSON.stringify(slides), before)
+})
+
+test('production PPTX writer embeds WAV bytes without an ext field and excludes them when ignoreMedia is set', async () => {
+  // A short, valid mono PCM WAV; no file or live presentation is needed.
+  const wav = Buffer.alloc(44 + 16)
+  wav.write('RIFF', 0); wav.writeUInt32LE(wav.length - 8, 4); wav.write('WAVEfmt ', 8)
+  wav.writeUInt32LE(16, 16); wav.writeUInt16LE(1, 20); wav.writeUInt16LE(1, 22)
+  wav.writeUInt32LE(8000, 24); wav.writeUInt32LE(16000, 28)
+  wav.writeUInt16LE(2, 32); wav.writeUInt16LE(16, 34); wav.write('data', 36); wav.writeUInt32LE(16, 40)
+  for (let index = 0; index < 8; index++) wav.writeInt16LE(index % 2 ? -1000 : 1000, 44 + index * 2)
+  const slides = deepFreeze([{ id: 'audio-slide', elements: [
+    text('caption', 'AUDIO_SLIDE'),
+    { id: 'sound', type: 'audio', left: 50, top: 100, width: 80, height: 80, rotate: 0, src: `data:audio/wav;base64,${wav.toString('base64')}`, autoplay: false, loop: false },
+  ] }])
+  const before = JSON.stringify(slides)
+  const { writer } = await createPptxWriter()
+  for (const ignoreMedia of [false, true]) {
+    const pptx = await writer(slides, false, ignoreMedia)
+    const zip = await JSZip.loadAsync(await pptx.write({ outputType: 'nodebuffer' }))
+    const sounds = Object.keys(zip.files).filter(name => /^ppt\/media\/.*\.wav$/.test(name))
+    assert.equal(sounds.length, ignoreMedia ? 0 : 1)
+    const page = await zip.file('ppt/slides/slide1.xml').async('string')
+    assert.match(page, /<a:t>AUDIO_SLIDE<\/a:t>/)
+    assert.equal(page.includes('<p14:media '), !ignoreMedia)
+    const relationships = await zip.file('ppt/slides/_rels/slide1.xml.rels').async('string')
+    assert.equal(relationships.includes('/relationships/audio'), !ignoreMedia)
+    if (!ignoreMedia) {
+      assert.ok(relationships.includes(`Target="../media/${path.basename(sounds[0])}"`))
+      assert.deepEqual(await zip.file(sounds[0]).async('nodebuffer'), wav)
+    }
+  }
+  assert.equal(JSON.stringify(slides), before)
+})
+
+test('production PPTX writer embeds legacy video bytes and leaves the source slides unchanged', async () => {
+  const bytes = Buffer.from('MP4 media byte preservation fixture')
+  const url = URL.createObjectURL(new Blob([bytes], { type: 'video/mp4' }))
+  const slides = deepFreeze([{ id: 'video-slide', elements: [
+    { id: 'movie', type: 'video', left: 50, top: 100, width: 200, height: 100, rotate: 0, src: url, autoplay: false },
+  ] }])
+  const { writer } = await createPptxWriter()
+  try {
+    const pptx = await writer(slides, false, false)
+    URL.revokeObjectURL(url)
+    const zip = await JSZip.loadAsync(await pptx.write({ outputType: 'nodebuffer' }))
+    const movies = Object.keys(zip.files).filter(name => /^ppt\/media\/.*\.mp4$/.test(name))
+    assert.equal(movies.length, 1)
+    assert.deepEqual(await zip.file(movies[0]).async('nodebuffer'), bytes)
+    assert.equal(slides[0].elements[0].src, url)
+    await assert.rejects(writer(slides, false, false), /视频临时地址已失效/)
+    await writer(slides, false, true)
+  }
+  finally {
+    URL.revokeObjectURL(url)
+  }
 })

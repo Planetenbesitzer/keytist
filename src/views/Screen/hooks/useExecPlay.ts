@@ -5,6 +5,7 @@ import { useSlidesStore } from '@/store'
 import { KEYS } from '@/configs/hotkey'
 import { ANIMATION_CLASS_PREFIX } from '@/configs/animation'
 import message from '@/utils/message'
+import { presentationKey } from '@/utils/presentationKeyboard'
 import type { Slide } from '@/types/slides'
 
 const AUDIENCE_SYNC_CHANNEL = 'pptist-audience-sync'
@@ -52,6 +53,19 @@ export default () => {
 
   // 动画执行状态
   const inAnimation = ref(false)
+  let animationGeneration = 0
+  let disposed = false
+  const animationCleanups = new Set<() => void>()
+  const cancelAnimationRun = () => {
+    animationGeneration++
+    for (const cleanup of animationCleanups) cleanup()
+    animationCleanups.clear()
+    inAnimation.value = false
+  }
+  onUnmounted(() => {
+    disposed = true
+    cancelAnimationRun()
+  })
 
   // 最小已播放页面索引
   const playedSlidesMinIndex = ref(slideIndex.value)
@@ -59,15 +73,26 @@ export default () => {
   // 执行元素动画
   const runAnimation = () => {
     // 正在执行动画时，禁止其他新的动画开始
-    if (inAnimation.value) return
+    if (disposed || inAnimation.value) return
 
-    const { animations, autoNext } = formatedAnimations.value[animationIndex.value]
+    const group = formatedAnimations.value[animationIndex.value]
+    if (!group) return
+    const { animations, autoNext } = group
+    const generation = ++animationGeneration
+    const playingSlideId = slides.value[slideIndex.value]?.id
     animationIndex.value += 1
 
     // 标记开始执行动画
     inAnimation.value = true
 
     let endAnimationCount = 0
+    const finishGroup = () => {
+      if (disposed || generation !== animationGeneration || playingSlideId !== slides.value[slideIndex.value]?.id) return
+      if (endAnimationCount === animations.length) {
+        inAnimation.value = false
+        if (autoNext) runAnimation()
+      }
+    }
 
     // 依次执行该位置中的全部动画
     for (const animation of animations) {
@@ -90,7 +115,22 @@ export default () => {
       elRef.classList.add(animationName, `${ANIMATION_CLASS_PREFIX}animated`)
 
       // 执行动画结束，将“退场”以外的动画状态清除
-      const handleAnimationEnd = () => {
+      const cleanup = () => {
+        elRef.removeEventListener('animationend', handleAnimationEnd)
+        // Exit animations retain their final CSS state when a later slide is
+        // shown. Explicit reversal still removes it in revokeAnimation().
+        if (animation.type !== 'out') {
+          elRef.style.removeProperty('--animate-duration')
+          elRef.classList.remove(animationName, `${ANIMATION_CLASS_PREFIX}animated`)
+        }
+      }
+      const handleAnimationEnd = (event: AnimationEvent) => {
+        // Child animations may bubble through a native element. Only this
+        // element's current animation can advance the presentation sequence.
+        if (event.target !== elRef || (event.animationName && event.animationName !== animationName)) return
+        if (disposed || generation !== animationGeneration || playingSlideId !== slides.value[slideIndex.value]?.id) return
+        elRef.removeEventListener('animationend', handleAnimationEnd)
+        animationCleanups.delete(cleanup)
         if (animation.type !== 'out') {
           elRef.style.removeProperty('--animate-duration')
           elRef.classList.remove(animationName, `${ANIMATION_CLASS_PREFIX}animated`)
@@ -98,13 +138,13 @@ export default () => {
 
         // 判断该位置上的全部动画都已经结束后，标记动画执行完成，并尝试继续向下执行（如果有需要）
         endAnimationCount += 1
-        if (endAnimationCount === animations.length) {
-          inAnimation.value = false
-          if (autoNext) runAnimation()
-        }
+        finishGroup()
       }
-      elRef.addEventListener('animationend', handleAnimationEnd, { once: true })
+      animationCleanups.add(cleanup)
+      elRef.addEventListener('animationend', handleAnimationEnd)
     }
+    // Missing render targets must not leave the sequence permanently busy.
+    finishGroup()
   }
 
   onMounted(() => {
@@ -177,6 +217,7 @@ export default () => {
   // 撤回到上一页时，若该页从未播放过（意味着不存在动画状态），需要将动画索引置为最小值（初始状态），否则置为最大值（最终状态）
   const execPrev = (broadcast = true) => {
     if (broadcast) syncChannel?.postMessage({ type: 'EXEC_PREV' } as SyncMessage)
+    cancelAnimationRun()
     if (formatedAnimations.value.length && animationIndex.value > 0) {
       revokeAnimation()
     }
@@ -200,6 +241,7 @@ export default () => {
       runAnimation()
     }
     else if (slideIndex.value < slides.value.length - 1) {
+      cancelAnimationRun()
       slidesStore.updateSlideIndex(slideIndex.value + 1)
       animationIndex.value = 0
       inAnimation.value = false
@@ -258,8 +300,8 @@ export default () => {
   }
 
   // 快捷键翻页
-  const keydownListener = throttle(function(e: KeyboardEvent) {
-    const key = e.key.toUpperCase()
+  const execKey = throttle(function(value: string) {
+    const key = value.toUpperCase()
 
     if (key === KEYS.UP || key === KEYS.LEFT || key === KEYS.PAGEUP) execPrev()
     else if (
@@ -270,6 +312,12 @@ export default () => {
       key === KEYS.PAGEDOWN
     ) execNext()
   }, 500, { leading: true, trailing: false })
+  const keydownListener = (event: KeyboardEvent) => {
+    const key = presentationKey(event, 'screen')
+    if (!key || key === 'Escape') return
+    event.preventDefault()
+    execKey(key)
+  }
 
   onMounted(() => {
     if (!isAudienceMode) document.addEventListener('keydown', keydownListener)
@@ -277,20 +325,24 @@ export default () => {
   onUnmounted(() => {
     if (!isAudienceMode) document.removeEventListener('keydown', keydownListener)
     syncChannel?.close()
+    syncChannel = null
+    execKey.cancel()
+    mousewheelListener.cancel()
+    throttleMassage.cancel()
   })
 
   // 切换到上一张/上一张幻灯片（无视元素的入场动画）
   const turnPrevSlide = () => {
-    slidesStore.updateSlideIndex(slideIndex.value - 1)
-    animationIndex.value = 0
+    turnSlideToIndex(slideIndex.value - 1)
   }
   const turnNextSlide = () => {
-    slidesStore.updateSlideIndex(slideIndex.value + 1)
-    animationIndex.value = 0
+    turnSlideToIndex(slideIndex.value + 1)
   }
 
   // 切换幻灯片到指定的页面
   const turnSlideToIndex = (index: number) => {
+    if (!Number.isInteger(index) || index < 0 || index >= slides.value.length) return
+    cancelAnimationRun()
     syncChannel?.postMessage({ type: 'TURN_TO_INDEX', index } as SyncMessage)
     slidesStore.updateSlideIndex(index)
     animationIndex.value = 0
@@ -298,6 +350,7 @@ export default () => {
   const turnSlideToId = (id: string) => {
     const index = slides.value.findIndex(slide => slide.id === id)
     if (index !== -1) {
+      cancelAnimationRun()
       syncChannel?.postMessage({ type: 'TURN_TO_ID', id } as SyncMessage)
       slidesStore.updateSlideIndex(index)
       animationIndex.value = 0
@@ -327,6 +380,10 @@ export default () => {
       document.removeEventListener('mousemove', throttledHandleLaserMove)
       syncChannel?.postMessage({ type: 'LASER_PEN_OFF' } as SyncMessage)
     }
+  })
+  onUnmounted(() => {
+    document.removeEventListener('mousemove', throttledHandleLaserMove)
+    throttledHandleLaserMove.cancel()
   })
 
   const broadcastExit = () => {

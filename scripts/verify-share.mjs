@@ -8,6 +8,7 @@ import { promisify } from 'node:util'
 import { once } from 'node:events'
 import { fileURLToPath } from 'node:url'
 import JSZip from 'jszip'
+import { publicExampleFiles } from './public-examples.mjs'
 
 const run = promisify(execFile)
 const repository = fileURLToPath(new URL('../', import.meta.url))
@@ -17,7 +18,7 @@ const executableEntries = ['启动 Keytist.command', '安装到应用程序.comm
 const launcherEntries = [...executableEntries, 'Start Keytist.bat']
 const requiredRuntime = ['scripts/serve.mjs', 'scripts/local-files.mjs', 'scripts/font-catalog.mjs', 'package.json']
 const forbiddenSegments = new Set(['local-fonts', 'output', 'node_modules', '.git', '.vite', 'verification', '.codex', 'KeynoteLocalDocuments', 'Application Support'])
-const allowedExamples = new Set(['examples/我的第一份演示.json', 'examples/HTML演示示例.html'])
+const allowedExamples = new Set(publicExampleFiles.map(name => `examples/${name}`))
 
 const assert = (condition, reason) => {
   if (!condition) throw new Error(reason)
@@ -135,6 +136,7 @@ export async function verifyShareArchive(archive) {
   await run('unzip', ['-tq', archive], { maxBuffer: 4 * 1024 * 1024 })
   const archiveBytes = await fs.readFile(archive)
   const zip = await JSZip.loadAsync(archiveBytes)
+  for (const relative of allowedExamples) assert(zip.file(`Keytist/${relative}`), `Missing public example: ${relative}`)
   for (const [name, entry] of Object.entries(zip.files)) {
     assertPublicName(name)
     assert(!entry.unsafeOriginalName || entry.unsafeOriginalName === name, `ZIP filename was sanitized: ${name}`)

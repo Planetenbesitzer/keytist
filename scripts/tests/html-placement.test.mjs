@@ -65,7 +65,7 @@ const createViewer = payload => {
       this.children = []
       this.attributes = {}
       this.listeners = events()
-      this.contentWindow = {}
+      this.contentWindow = { postMessage() {} }
       this.isConnected = false
       this.classList = { add() {}, remove() {} }
     }
@@ -155,7 +155,8 @@ test('published HTML preserves placement, source viewport, sandbox and page swit
   assert.match(content.style.cssText, /transform:translate\(0px, 0px\) scale\(1\)/)
   assert.equal(frame.width, '1000')
   assert.equal(frame.height, '562.5')
-  assert.equal(frame.srcdoc, source)
+  assert.equal(frame.srcdoc.slice(0, source.length), source)
+  assert.match(frame.srcdoc.slice(source.length), /^<script>[\s\S]*studioSlideKey[\s\S]*<\/script>$/)
   assert.equal(frame.attributes.sandbox, 'allow-scripts allow-forms')
 
   nodes.get('next').listeners.get('click')()
@@ -167,7 +168,8 @@ test('published HTML preserves placement, source viewport, sandbox and page swit
   assert.equal(frame.width, '800')
   assert.equal(frame.height, '600')
   assert.match(frame.style.cssText, /left:125px;top:0px;width:800px;height:600px;transform:scale\(0.9375\)/)
-  assert.equal(frame.srcdoc, source)
+  assert.equal(frame.srcdoc.slice(0, source.length), source)
+  assert.match(frame.srcdoc.slice(source.length), /^<script>[\s\S]*studioSlideKey[\s\S]*<\/script>$/)
   assert.equal(frame.attributes.sandbox.includes('allow-same-origin'), false)
 
   nodes.get('previous').listeners.get('click')()
@@ -175,4 +177,5 @@ test('published HTML preserves placement, source viewport, sandbox and page swit
   assert.equal(stage.children[1].querySelector(':scope > .html-content'), undefined)
   assert.equal(stage.children[0].children.length, 1)
   assert.equal(stage.children[0].querySelector(':scope > .html-content').children[0].width, '1000')
+  assert.ok(payload.pages.every(page => page.source === source), 'playback navigation does not modify the stored slide source')
 })

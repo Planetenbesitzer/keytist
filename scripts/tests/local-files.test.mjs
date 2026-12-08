@@ -14,8 +14,8 @@ const fixture = async (t, options = {}) => {
   const outputDirectory = path.join(directory, 'output')
   const settingsDirectory = path.join(directory, 'settings')
   let server
-  const start = async () => {
-    const store = await createLocalFileStore({ outputDirectory, settingsDirectory, ...options })
+  const start = async (overrides = {}) => {
+    const store = await createLocalFileStore({ outputDirectory, settingsDirectory, ...options, ...overrides })
     server = http.createServer(async (req, res) => {
       try {
         if (!await handler(req, res, new URL(req.url, 'http://localhost'))) sendJson(res, 404, { error: 'Not found' })
@@ -43,8 +43,8 @@ const fixture = async (t, options = {}) => {
   t.after(async () => {
     await stop(); await fs.rm(directory, { recursive: true, force: true })
   })
-  return { ...(await start()), directory, outputDirectory, settingsDirectory, restart: async () => {
-    await stop(); return start()
+  return { ...(await start()), directory, outputDirectory, settingsDirectory, restart: async overrides => {
+    await stop(); return start(overrides)
   } }
 }
 
@@ -76,6 +76,39 @@ test('real HTTP config, new save, collision, bound update and durable restart', 
   const persisted = await restarted.save(updated.body.fileName, 'after restart', updated.body)
   assert.equal(persisted.status, 200)
   assert.equal(await fs.readFile(persisted.body.path, 'utf8'), 'after restart')
+})
+
+test('controlled restart preserves an open editor token, save bindings and durable key without persisting the token', async t => {
+  const f = await fixture(t, { env: {} })
+  const created = (await f.save('handoff.json', 'before')).body
+  const secretPath = path.join(f.settingsDirectory, 'save-key')
+  const secret = await fs.readFile(secretPath)
+  const restarted = await f.restart({ env: { STUDIO_SESSION_TOKEN: f.config.token } })
+  assert.equal(restarted.config.token, f.config.token)
+  const updated = await restarted.save(created.fileName, 'after', created, { 'X-SlideStudio-Token': f.config.token })
+  assert.equal(updated.status, 200)
+  assert.equal(updated.body.fileKey, created.fileKey)
+  assert.equal(await fs.readFile(created.path, 'utf8'), 'after')
+  assert.deepEqual(await fs.readFile(secretPath), secret)
+  assert.deepEqual(await fs.readdir(f.settingsDirectory), ['save-key'])
+  assert.equal((await restarted.save('forged.json', 'no', undefined, { 'X-SlideStudio-Token': '0'.repeat(64) })).status, 403)
+  const normal = await f.restart()
+  assert.notEqual(normal.config.token, f.config.token)
+})
+
+test('invalid handoff tokens fail without creating settings or output and do not disclose the value', async t => {
+  const directory = await fs.mkdtemp(path.join(os.tmpdir(), 'keytist-token-test-'))
+  t.after(() => fs.rm(directory, { recursive: true, force: true }))
+  for (const token of ['', 'x'.repeat(64), 'a'.repeat(63), 'a'.repeat(65), 'A'.repeat(64), `${'a'.repeat(64)}\n`, 'private-value', 17]) {
+    await assert.rejects(createLocalFileStore({
+      outputDirectory: path.join(directory, 'output'), settingsDirectory: path.join(directory, 'settings'),
+      env: { STUDIO_SESSION_TOKEN: token },
+    }), error => {
+      assert.equal(error.message, 'STUDIO_SESSION_TOKEN must contain exactly 64 lowercase hexadecimal characters.')
+      return true
+    })
+  }
+  assert.deepEqual(await fs.readdir(directory), [])
 })
 
 test('external revisions, concurrent same-revision writes and invalid bindings never overwrite', async t => {

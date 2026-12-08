@@ -9,6 +9,8 @@
       <button type="button" :disabled="busy || previewIndex === deck.slides.length - 1" :aria-label="t('下一页')" @click="previewIndex++">›</button>
       <button type="button" class="freeze" :disabled="busy" data-testid="freeze-pdf-frame" @click="freezeCurrent">{{ freezing ? t('正在冻结…') : t('冻结这一帧') }}</button>
     </div>
+    <p class="error capture-feedback" role="alert" v-if="error">{{ error }}</p>
+    <p class="capture-feedback" role="status" v-else-if="busy || currentFrames.length">{{ busy ? progress : t('当前页已冻结 {0} 帧；预览和原文稿保持不变。', { 0: currentFrames.length }) }}</p>
     <div class="preview-viewport" :style="{ aspectRatio: `${deck.width} / ${deck.height}` }" ref="previewRoot">
       <ThumbnailSlide :key="previewSlide.id" :slide="previewSlide" :size="previewWidth" :htmlSource="previewSource" :interactiveHtml="!busy" />
       <div class="busy-mask" v-if="busy">{{ progress || t('正在冻结…') }}</div>
@@ -28,11 +30,10 @@
       <label class="margin"><input type="checkbox" v-model="padding" :disabled="busy" /> {{ t('边缘留白：') }}</label>
     </div>
     <p class="hint">{{ t('未冻结的其他页面使用初始状态；同一页的多帧按加入顺序导出。') }} {{ t('PDF 是静态高清画面，不含交互，文字不能单独选取。') }}</p>
-    <p class="error" role="alert" v-if="error">{{ error }}</p>
     <div class="actions">
       <span role="status">{{ busy ? progress : t('共 {0} 幅画面 · {1} 页 PDF', { 0: frameCount, 1: Math.ceil(frameCount / count) }) }}</span>
       <Button type="primary" :disabled="busy || !frameCount" data-testid="download-snapshot-pdf" @click="exportPdf">{{ exporting ? t('正在生成 PDF…') : t('下载 PDF') }}</Button>
-      <Button :disabled="busy" @click="emit('close')">{{ t('关闭') }}</Button>
+      <Button @click="emit('close')">{{ t('关闭') }}</Button>
     </div>
     <div class="render-stage" aria-hidden="true">
       <div ref="auxiliaryRoot"><ThumbnailSlide v-if="auxiliarySlide" :key="auxiliaryToken" :slide="auxiliarySlide" :size="deck.width" :htmlSource="auxiliarySource" /></div>
@@ -53,6 +54,7 @@ import { t } from '@/i18n'
 import { assertExportImagesReady } from '@/utils/exportImageReadiness'
 import { buildHtmlPdfSnapshotSource, captureHtmlPdfSnapshot } from '@/utils/htmlPdfSnapshot'
 import { createHtmlSnapshotAppearance } from '@/utils/htmlSnapshotAppearance'
+import { embedHtmlSnapshotExtraFonts } from '@/utils/htmlSnapshotFonts'
 import { createPdfSnapshotSlide } from '@/utils/pdfSnapshotSlide'
 import { createSnapshotPdf, SNAPSHOT_PDF_MAX_FRAMES } from '@/utils/snapshotPdf'
 import Button from '@/components/Button.vue'
@@ -95,7 +97,39 @@ const checkCurrent = () => {
   if (abort.signal.aborted) throw new Error(t('PDF 导出已取消。'))
   if (getSnapshotHistoryEpoch() !== epoch) throw new Error(t('文稿已切换，请重新打开 PDF 导出。'))
 }
-const paint = () => new Promise<void>(resolve => requestAnimationFrame(() => requestAnimationFrame(() => resolve())))
+const paint = () => new Promise<void>(resolve => {
+  let frame = 0
+  const finish = () => {
+    clearTimeout(timer); cancelAnimationFrame(frame); resolve()
+  }
+  // Rendering off-screen or backgrounding the tab can suspend animation frames.
+  const timer = setTimeout(finish, 100)
+  frame = requestAnimationFrame(() => {
+    frame = requestAnimationFrame(finish)
+  })
+})
+async function waitFor<T>(operation: Promise<T>, deadline: number): Promise<T> {
+  checkCurrent()
+  let timer: ReturnType<typeof setTimeout> | undefined
+  let cancel: (() => void) | undefined
+  try {
+    const value = await Promise.race([
+      operation,
+      new Promise<never>((_, reject) => {
+        timer = setTimeout(() => reject(new Error(t('PDF 画面准备超时，请检查字体、图片或网页素材后重试。'))), Math.max(0, deadline - Date.now()))
+        cancel = () => reject(new Error(t('PDF 导出已取消。')))
+        abort.signal.addEventListener('abort', cancel, { once: true })
+      }),
+    ])
+    checkCurrent()
+    return value
+  }
+  finally {
+    clearTimeout(timer)
+    if (cancel) abort.signal.removeEventListener('abort', cancel)
+  }
+}
+const pixelRatioFor = (width: number, height: number) => Math.min(density.value, 8192 / Math.max(width, height), Math.sqrt(32 * 1024 * 1024 / (width * height)))
 const readyFrame = async (root: HTMLElement | null) => {
   const deadline = Date.now() + 30000
   while (Date.now() < deadline) {
@@ -109,39 +143,44 @@ const readyFrame = async (root: HTMLElement | null) => {
 const embeddedFontCss = () => (deck.embeddedFonts || []).map(font => `@font-face{font-family:${JSON.stringify(font.family)};src:url(${JSON.stringify(font.dataUrl)})}`).join('\n')
 const rasterize = async (slide: Slide, usePreview: boolean): Promise<FrozenFrame> => {
   checkCurrent()
+  const deadline = Date.now() + 60000
+  function wait<T>(operation: Promise<T>) {
+    return waitFor(operation, deadline)
+  }
   let staticSlide = slide
   if (slide.html) {
     let frame: HTMLIFrameElement
     let token: string
     if (usePreview) {
-      frame = await readyFrame(previewRoot.value)
+      frame = await wait(readyFrame(previewRoot.value))
       token = previewToken.value
     }
     else {
       token = crypto.randomUUID()
       auxiliaryToken.value = token
       auxiliarySlide.value = slide
-      await nextTick()
-      frame = await readyFrame(auxiliaryRoot.value)
+      await wait(nextTick())
+      frame = await wait(readyFrame(auxiliaryRoot.value))
     }
-    const image = await captureHtmlPdfSnapshot(frame, { token, width: slide.html.width || deck.width, height: slide.html.height || deck.height, pixelRatio: density.value, signal: abort.signal })
+    const width = slide.html.width || deck.width, height = slide.html.height || deck.height
+    const image = await wait(captureHtmlPdfSnapshot(frame, { token, width, height, pixelRatio: pixelRatioFor(width, height), signal: abort.signal }))
     checkCurrent()
-    staticSlide = await createPdfSnapshotSlide(slide, image, { width: deck.width, height: deck.height })
+    staticSlide = await wait(createPdfSnapshotSlide(slide, image, { width: deck.width, height: deck.height }))
     auxiliarySlide.value = undefined
   }
   rasterSlide.value = staticSlide
-  await nextTick()
-  await paint()
+  await wait(nextTick())
+  await wait(paint())
   const root = rasterRoot.value?.querySelector<HTMLElement>('.thumbnail-slide')
   if (!root) throw new Error(t('无法准备 PDF 画面，请重试。'))
-  await assertExportImagesReady([root])
-  await document.fonts.ready
-  const ratio = Math.min(density.value, 8192 / Math.max(deck.width, deck.height), Math.sqrt(32 * 1024 * 1024 / (deck.width * deck.height)))
+  await wait(assertExportImagesReady([root]))
+  await wait(document.fonts.ready)
+  const ratio = pixelRatioFor(deck.width, deck.height)
   // Only existing CSS/document font assets are needed while drawing this PNG.
   // Missing system-family names do not trigger portable-font validation.
-  const fontEmbedCSS = `${await getFontEmbedCSS(root)}\n${embeddedFontCss()}`
+  const fontEmbedCSS = `${await wait(getFontEmbedCSS(root))}\n${await wait(embedHtmlSnapshotExtraFonts(root))}\n${embeddedFontCss()}`
   const restoreAppearance = createHtmlSnapshotAppearance(root)
-  const svg = await toSvg(root, {
+  const svg = await wait(toSvg(root, {
     skipFonts: true, fontEmbedCSS, width: deck.width, height: deck.height, backgroundColor: '#ffffff',
     filter: (node: Node) => {
       if (!(node instanceof Element)) return true
@@ -151,13 +190,13 @@ const rasterize = async (slide: Slide, usePreview: boolean): Promise<FrozenFrame
       }
       return true
     },
-  })
+  }))
   const image = document.createElement('img')
   const canvas = document.createElement('canvas')
   const thumbnail = document.createElement('canvas')
   try {
-    image.src = await restoreAppearance(svg)
-    await image.decode()
+    image.src = await wait(restoreAppearance(svg))
+    await wait(image.decode())
     checkCurrent()
     canvas.width = Math.floor(deck.width * ratio); canvas.height = Math.floor(deck.height * ratio)
     const pageContext = canvas.getContext('2d')
@@ -219,10 +258,12 @@ const exportPdf = async () => {
       pages.push(...captured)
     }
     checkCurrent()
-    const blob = await createSnapshotPdf(pages, { width: deck.width, height: deck.height, count: count.value, margin: padding.value ? 50 : 0, onProgress: (completed, total) => {
+    const deadline = Date.now() + Math.min(120000, Math.max(30000, pages.length * 2000))
+    const blob = await waitFor(createSnapshotPdf(pages, { width: deck.width, height: deck.height, count: count.value, margin: padding.value ? 50 : 0, onProgress: (completed, total) => {
       checkCurrent()
+      if (Date.now() >= deadline) throw new Error(t('PDF 画面准备超时，请检查字体、图片或网页素材后重试。'))
       progress.value = t('正在生成 PDF {0}/{1}…', { 0: completed, 1: total })
-    } })
+    } }), deadline)
     checkCurrent()
     const filename = Array.from(deck.title).map(char => char.charCodeAt(0) < 32 || /[<>:"/\\|?*]/.test(char) ? '_' : char).join('') || 'Presentation'
     saveAs(blob, `${filename}.pdf`)
@@ -251,6 +292,7 @@ onBeforeUnmount(() => {
 <style lang="scss" scoped>
 .pdf-snapshots { display:flex;flex-direction:column;gap:10px;max-height:100%;overflow:auto;padding:0 2px; }
 .intro,.hint,.empty-frames { margin:0;color:#62666d;line-height:1.5;font-size:12px; }
+.capture-feedback { margin:0;line-height:1.5;font-size:12px;color:#225ea5; }
 .preview-toolbar { display:flex;gap:7px;align-items:center; }
 button,select { border:1px solid #d5d8dd;border-radius:6px;background:white;color:#292d33;height:30px;font:inherit; }
 button { cursor:pointer;padding:0 10px; }

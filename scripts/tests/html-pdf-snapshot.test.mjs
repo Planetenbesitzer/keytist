@@ -286,3 +286,37 @@ test('CSS webfonts and unknown system families keep working when an occluded pre
     else globalThis.DOMParser = previousParser
   }
 })
+
+test('a stalled preview capture times out inside the iframe and allows a later retry', async () => {
+  let injected = ''
+  const previousParser = globalThis.DOMParser
+  globalThis.DOMParser = class {
+    parseFromString() {
+      return { createElement: () => ({ textContent: '' }), head: { appendChild: script => {
+        injected = script.textContent
+      } }, documentElement: { outerHTML: '<html></html>' } }
+    }
+  }
+  try {
+    buildHtmlPdfSnapshotSource('<p>Retry fixture</p>', options.token)
+    const listeners = [], replies = []
+    const context = {
+      parent: { postMessage: data => replies.push(data) }, addEventListener: (_name, callback) => listeners.push(callback),
+      document: { fonts: { ready: new Promise(() => {}) } }, innerWidth: 1, innerHeight: 1,
+      setTimeout: callback => setTimeout(callback, 1), clearTimeout,
+    }
+    context.window = context
+    vm.runInNewContext(injected, context)
+    const request = { type: 'keytist:html-pdf-snapshot:request', ...options, requestId: 'stalled' }
+    await listeners[0]({ source: context.parent, data: request })
+    assert.match(replies[0].error, /超时/)
+    await listeners[0]({ source: context.parent, data: { ...request, requestId: 'retry', width: 0 } })
+    assert.equal(replies[1].requestId, 'retry')
+    assert.match(replies[1].error, /尺寸过大或无效/)
+    assert.doesNotMatch(replies[1].error, /正在冻结/)
+  }
+  finally {
+    if (previousParser === undefined) delete globalThis.DOMParser
+    else globalThis.DOMParser = previousParser
+  }
+})

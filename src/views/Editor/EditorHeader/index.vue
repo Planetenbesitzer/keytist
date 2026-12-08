@@ -33,7 +33,7 @@
             <PopoverMenuItem v-if="currentSlide?.html" @click="openHtml('edit')">{{ t("编辑本页 HTML…") }}</PopoverMenuItem>
             <PopoverMenuItem @click="pageNumbersVisible = true">{{ t("自动页码…") }}</PopoverMenuItem>
             <Divider :margin="6" />
-            <PopoverMenuItem @click="downloadLocalDocument()">{{ t("下载文稿 JSON") }}</PopoverMenuItem>
+            <PopoverMenuItem @click="downloadDocument()">{{ t("下载文稿 JSON") }}</PopoverMenuItem>
             <Divider :margin="6" />
             <PopoverMenuItem @click="mainStore.setDialogForExport('image')">{{ t("导出图片") }}</PopoverMenuItem>
             <PopoverMenuItem @click="mainStore.setDialogForExport('pdf')">{{ t("导出 PDF") }}</PopoverMenuItem>
@@ -66,6 +66,7 @@ import { useMainStore, useSlidesStore } from '@/store'
 import useScreening from '@/hooks/useScreening'
 import useImport from '@/hooks/useImport'
 import { downloadLocalDocument } from '@/services/localDocument'
+import message from '@/utils/message'
 import LocalDocumentControls from '@/components/LocalDocumentControls.vue'
 import HtmlDocumentDialog from '../HtmlDocumentDialog.vue'
 import PageNumbersDialog from '../PageNumbersDialog.vue'
@@ -98,6 +99,14 @@ const titleInput = ref<HTMLInputElement>()
 const hotkeyDrawerVisible = ref(false)
 const aboutVisible = ref(false)
 const menuVisible = ref(false)
+const downloadDocument = async () => {
+  try {
+    await downloadLocalDocument()
+  }
+  catch (error) {
+    message.error(error instanceof Error ? error.message : '文稿下载失败，请重试。')
+  }
+}
 const pageNumbersVisible = ref(false)
 const openPageNumbers = () => {
   pageNumbersVisible.value = true
