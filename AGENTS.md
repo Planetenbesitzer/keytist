@@ -60,6 +60,19 @@ changing language does not translate document content. The API is a browser
 interface, not a network REST endpoint. For offline file generation, write native
 JSON using filesystem tools, then open it in the editor for validation and review.
 
+## Learn the user's editing style
+
+Before creating or revising a deck, read the presentation project's `STYLE.md`
+if it exists. If the last AI-generated version is available, compare it with
+the current deck by slide and element ID. Summarize confirmed user edits in a
+numbered list and preserve them unless the user asks for a change.
+
+Create or update `STYLE.md` in English when the user states a preference or
+repeated edits reveal a consistent pattern. Describe how to apply it to future
+slides, including layout, typography, figures, and wording where relevant.
+Keep one-off corrections out of the style guide. The user's current request
+takes precedence.
+
 ## Create native and interactive content
 
 Native objects support editable text, shapes, images, tables, charts and LaTeX
@@ -113,8 +126,8 @@ with inline equations become images there. Keep JSON for native editing.
 PDF export can freeze several interactive states in its own preview and download
 an image-only PDF directly. This preview does not edit the document or inherit
 the live presentation's transient state. Choose each state before freezing it;
-uncaptured other webpages use their initial state. Native-only documents retain
-their original print option. See the API reference for limits and capture errors.
+uncaptured other webpages use their initial state. For native-only decks, preview the selected range and use the local
+sheet-by-sheet PDF export for selectable text. Browser printing remains available. See the API reference for limits and capture errors.
 
 Use a separate port/browser origin for tests. Do not clear an existing user's
 IndexedDB, localStorage, save bindings, presets or documents. Do not distribute

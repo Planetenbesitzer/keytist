@@ -13,12 +13,23 @@ const require = createRequire(import.meta.url)
 const { parse } = require('@vue/compiler-sfc')
 const ts = require('typescript')
 const compiled = await build({
-  stdin: { contents: "export * from './src/i18n/index.ts'; export * from './src/i18n/messages.ts'", resolveDir: root },
+  stdin: { contents: "export * from './src/i18n/index.ts'; export * from './src/i18n/messages.ts'; export * from './src/configs/hotkey.ts'", resolveDir: root },
   absWorkingDir: root, bundle: true, write: false, platform: 'node', format: 'cjs', packages: 'external',
 })
 const sourceModule = { exports: {} }
 new Function('require', 'module', 'exports', compiled.outputFiles[0].text)(require, sourceModule, sourceModule.exports)
 const { t, language, setUiLanguage, readUiLanguage, englishMessages, uiOptionLabel } = sourceModule.exports
+
+test('shortcut search understands translated actions, Mac symbols and arrow key names', () => {
+  const { searchHotkeys, HOTKEY_DOC } = sourceModule.exports
+  const results = query => searchHotkeys(query, key => englishMessages[key] || key).flatMap(section => section.children.map(item => item.label))
+  assert.equal(searchHotkeys('  ', t), HOTKEY_DOC)
+  for (const query of ['快速移动图片', 'Shift + 方向键', '⇧ →', 'Shift + ArrowLeft', 'fast move']) {
+    assert.deepEqual(results(query), ['大步移动'])
+  }
+  assert.deepEqual(results('Cmd+C'), ['复制'])
+  assert.deepEqual(results('no such hotkey'), [])
+})
 
 test('new installation follows browser language while existing preferences retain Chinese', () => {
   const storage = entries => ({ getItem: key => entries[key] || null })

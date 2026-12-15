@@ -21,7 +21,7 @@ test('a static stream read failure leaves the server and JSON saves available', 
   })
   await fs.mkdir(path.join(directory, 'scripts'))
   await fs.mkdir(path.join(directory, 'dist'))
-  for (const name of ['serve.mjs', 'local-files.mjs']) await fs.copyFile(new URL(`../${name}`, import.meta.url), path.join(directory, 'scripts', name))
+  for (const name of ['serve.mjs', 'pdf-renderer.mjs', 'local-files.mjs']) await fs.copyFile(new URL(`../${name}`, import.meta.url), path.join(directory, 'scripts', name))
   await fs.writeFile(path.join(directory, 'scripts/font-catalog.mjs'), 'export const generateLocalFontCatalog = async () => ({ warnings: [] })')
   await fs.writeFile(path.join(directory, 'dist/index.html'), '<title>Keytist</title>')
   await fs.writeFile(path.join(directory, 'dist/unreadable.dat'), 'stat succeeds')

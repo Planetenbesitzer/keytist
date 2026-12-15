@@ -81,8 +81,9 @@ test('native PPTX omits hidden cover numbers before rendering text and keeps ord
     return buildPPTX;
   `
   const compiled = ts.transpileModule(moduleSource, { compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.CommonJS } }).outputText
+  const { decodeTextEntities, preserveTextLines } = await server.ssrLoadModule('/src/utils/pptxText.ts')
   const rendered = []
-  const build = new Function('pptxgen', 'tinycolor', 'toAST', 'preparePptxInlineMathText', compiled)(PptxGenJS, tinycolor, toAST, element => {
+  const build = new Function('pptxgen', 'tinycolor', 'toAST', 'decodeTextEntities', 'preserveTextLines', 'preparePptxInlineMathText', compiled)(PptxGenJS, tinycolor, toAST, decodeTextEntities, preserveTextLines, element => {
     rendered.push(element.id); return Promise.resolve(null)
   })
   const pptx = await build([

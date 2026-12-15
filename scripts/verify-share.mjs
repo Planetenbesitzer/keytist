@@ -16,7 +16,7 @@ const sha256 = bytes => crypto.createHash('sha256').update(bytes).digest('hex')
 const omittedFonts = new Set(['AlibabaPuHuiTi', 'MiSans'])
 const executableEntries = ['启动 Keytist.command', '安装到应用程序.command', 'start-keytist.sh', 'scripts/install-macos-app.sh']
 const launcherEntries = [...executableEntries, 'Start Keytist.bat']
-const requiredRuntime = ['scripts/serve.mjs', 'scripts/local-files.mjs', 'scripts/font-catalog.mjs', 'package.json']
+const requiredRuntime = ['scripts/serve.mjs', 'scripts/pdf-renderer.mjs', 'scripts/local-files.mjs', 'scripts/font-catalog.mjs', 'package.json']
 const forbiddenSegments = new Set(['local-fonts', 'output', 'node_modules', '.git', '.vite', 'verification', '.codex', 'KeynoteLocalDocuments', 'Application Support'])
 const allowedExamples = new Set(publicExampleFiles.map(name => `examples/${name}`))
 

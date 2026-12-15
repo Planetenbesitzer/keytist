@@ -4,7 +4,7 @@ import { useMainStore, useSlidesStore } from '@/store'
 export default () => {
   const mainStore = useMainStore()
   const { currentSlide } = storeToRefs(useSlidesStore())
-  const { hiddenElementIdList, handleElementId } = storeToRefs(mainStore)
+  const { hiddenElementIdList, handleElementId, activeElementIdList } = storeToRefs(mainStore)
 
   // 将当前页面全部元素设置为被选择状态
   const selectAllElements = () => {
@@ -15,7 +15,7 @@ export default () => {
   
   // 将指定元素设置为被选择状态
   const selectElement = (id: string) => {
-    if (handleElementId.value === id) return
+    if (handleElementId.value === id && activeElementIdList.value.length === 1) return
     if (hiddenElementIdList.value.includes(id)) return
     if (currentSlide.value.elements.some(el => el.id === id && el.type === 'text' && el.autoPageNumber?.hidden)) return
     

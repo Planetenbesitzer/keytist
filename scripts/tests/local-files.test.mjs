@@ -203,7 +203,7 @@ test('actual serve entry preserves static pages and harmless duplicate startup',
   const project = path.join(directory, 'project')
   await fs.mkdir(path.join(project, 'scripts'), { recursive: true })
   await fs.mkdir(path.join(project, 'dist'))
-  for (const name of ['serve.mjs', 'local-files.mjs', 'font-catalog.mjs']) await fs.copyFile(new URL(`../${name}`, import.meta.url), path.join(project, 'scripts', name))
+  for (const name of ['serve.mjs', 'pdf-renderer.mjs', 'local-files.mjs', 'font-catalog.mjs']) await fs.copyFile(new URL(`../${name}`, import.meta.url), path.join(project, 'scripts', name))
   await fs.writeFile(path.join(project, 'dist/index.html'), '<!doctype html><title>Slide Studio isolated server entry</title>')
   const probe = http.createServer()
   await new Promise(resolve => probe.listen(0, '127.0.0.1', resolve))

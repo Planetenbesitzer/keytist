@@ -6,6 +6,11 @@ export const ANIMATION_CLASS_PREFIX = 'animate__'
 
 export const ENTER_ANIMATIONS = [
   {
+    type: 'wipe',
+    name: '逐步显示',
+    children: [{ name: '从左到右', value: 'wipeRight' }],
+  },
+  {
     type: 'bounce',
     name: '弹跳',
     children: [

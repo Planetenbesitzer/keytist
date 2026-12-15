@@ -36,6 +36,7 @@ const emit = defineEmits<{
 }>()
 
 const instance = ref<Instance>()
+defineExpose({ hide: () => instance.value?.hide() })
 const contentVisible = ref(false)
 const triggerRef = useTemplateRef<HTMLElement>('triggerRef')
 const contentRef = useTemplateRef<HTMLElement>('contentRef')

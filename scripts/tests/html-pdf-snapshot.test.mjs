@@ -320,3 +320,58 @@ test('a stalled preview capture times out inside the iframe and allows a later r
     else globalThis.DOMParser = previousParser
   }
 })
+
+test('real canvas cloning advances after decode even when Chrome never paints the offscreen preview', { timeout: 2000 }, async () => {
+  // Capture the actual UMD library from the injected script. Stubbing toSvg
+  // would hide its post-decode requestAnimationFrame, which caused the stall.
+  let library, script
+  const previous = globalThis.DOMParser
+  globalThis.DOMParser = class {
+    parseFromString() {
+      return { createElement: () => ({}), head: { appendChild: node => {
+        script = node.textContent
+      } }, documentElement: { outerHTML: '<html></html>' } }
+    }
+  }
+  try {
+    buildHtmlPdfSnapshotSource('<canvas></canvas>', options.token)
+  }
+  finally {
+    if (previous === undefined) delete globalThis.DOMParser
+    else globalThis.DOMParser = previous
+  }
+  let decoded = false
+  class HTMLCanvasElement {
+    tagName = 'CANVAS'
+    toDataURL() {
+      return png
+    }
+    get childNodes() {
+      assert.ok(decoded)
+      throw new Error('Canvas clone ready')
+    }
+  }
+  class Image {
+    tagName = 'IMG'
+    set src(value) {
+      assert.equal(value, png)
+      this.onload()
+    }
+    decode() {
+      decoded = true
+      return Promise.resolve()
+    }
+  }
+  const paused = () => 0
+  const context = {
+    HTMLCanvasElement, HTMLIFrameElement: class {}, Image, setTimeout, performance,
+    requestAnimationFrame: paused, addEventListener() {},
+  }
+  context.window = context
+  Object.defineProperty(context, 'htmlToImage', { configurable: true, set: value => {
+    library = value
+  }, get: () => library })
+  vm.runInNewContext(script, context)
+  assert.equal(context.requestAnimationFrame, paused)
+  await assert.rejects(library.toSvg(new HTMLCanvasElement(), { width: 1, height: 1 }), /Canvas clone ready/)
+})

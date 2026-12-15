@@ -6,6 +6,7 @@ import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { execFile } from 'node:child_process'
 import { createLocalFileStore, createLocalFilesHandler, validateLocalRequest, sendJson } from './local-files.mjs'
+import { createPdfRenderer } from './pdf-renderer.mjs'
 import { generateLocalFontCatalog } from './font-catalog.mjs'
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../dist')
 const port = Number(process.env.STUDIO_PORT || 4178)
@@ -73,7 +74,8 @@ const server = http.createServer(async (req, res) => {
     }
   })
 })
-const localFiles = createLocalFilesHandler(fileStore, () => server.address()?.port || port)
+const pdfRenderer = createPdfRenderer()
+const localFiles = createLocalFilesHandler(fileStore, () => server.address()?.port || port, pdfRenderer)
 let shuttingDown = false
 const shutdown = () => {
   if (shuttingDown) return
@@ -81,6 +83,7 @@ const shutdown = () => {
   // Stop accepting new requests, but let in-flight uploads finish their atomic
   // file commit and response. Never force-close a socket that may be saving.
   server.close(error => {
+    void pdfRenderer.close()
     if (error) {
       console.error('Unable to close the local server cleanly.'); process.exitCode = 1
     }

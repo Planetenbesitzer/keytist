@@ -6,6 +6,7 @@ import { KEYS } from '@/configs/hotkey'
 import { ANIMATION_CLASS_PREFIX } from '@/configs/animation'
 import message from '@/utils/message'
 import { presentationKey } from '@/utils/presentationKeyboard'
+import { startWipe } from '@/utils/slideAnimations'
 import type { Slide } from '@/types/slides'
 
 const AUDIENCE_SYNC_CHANNEL = 'pptist-audience-sync'
@@ -112,11 +113,13 @@ export default () => {
       
       // 执行动画
       elRef.style.setProperty('--animate-duration', `${animation.duration}ms`)
+      const clearWipe = animation.wipe && startWipe(elRef, animation.wipe, animation.duration)
       elRef.classList.add(animationName, `${ANIMATION_CLASS_PREFIX}animated`)
 
       // 执行动画结束，将“退场”以外的动画状态清除
       const cleanup = () => {
         elRef.removeEventListener('animationend', handleAnimationEnd)
+        clearWipe?.()
         // Exit animations retain their final CSS state when a later slide is
         // shown. Explicit reversal still removes it in revokeAnimation().
         if (animation.type !== 'out') {
@@ -127,14 +130,12 @@ export default () => {
       const handleAnimationEnd = (event: AnimationEvent) => {
         // Child animations may bubble through a native element. Only this
         // element's current animation can advance the presentation sequence.
-        if (event.target !== elRef || (event.animationName && event.animationName !== animationName)) return
+        // animationend supplies the @keyframes name (fadeIn), while
+        // animate.css prefixes the class name (animate__fadeIn).
+        if (event.target !== elRef || (event.animationName && event.animationName !== animation.effect && event.animationName !== animationName)) return
         if (disposed || generation !== animationGeneration || playingSlideId !== slides.value[slideIndex.value]?.id) return
-        elRef.removeEventListener('animationend', handleAnimationEnd)
+        cleanup()
         animationCleanups.delete(cleanup)
-        if (animation.type !== 'out') {
-          elRef.style.removeProperty('--animate-duration')
-          elRef.classList.remove(animationName, `${ANIMATION_CLASS_PREFIX}animated`)
-        }
 
         // 判断该位置上的全部动画都已经结束后，标记动画执行完成，并尝试继续向下执行（如果有需要）
         endAnimationCount += 1

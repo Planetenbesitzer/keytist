@@ -24,6 +24,12 @@ npm start
 
 打开 [http://127.0.0.1:4178](http://127.0.0.1:4178)。按 **⌘S / Ctrl+S** 保存可编辑的 JSON 源稿。选择 **导出 → HTML**，即可发布保留交互的演示文稿。
 
+## 导出报告
+
+- **PDF** 支持按选定范围预览。标准 PDF 使用本机 Chrome、Chromium 或 Edge 逐张纸生成，文字可选取。也可以使用浏览器的打印窗口。
+- **交互幻灯片**可在 PDF 预览中暂停动画，依次冻结需要的画面。每帧会作为静态图片写入 PDF。需要保留交互时请选择 HTML。
+- **PPTX** 提供可编辑的标准版和固定版式的纯图版。若放映设备缺少原字体，可选纯图版。两种模式都省略嵌入网页和动画。
+
 ## 试用样例
 
 分享包附带五页介绍样稿的两个版本：**中文**（[可编辑 JSON](examples/Keytist介绍样稿.json)、[播放 HTML](examples/Keytist介绍样稿.html)）和 **English**（[editable JSON](examples/Introducing%20Keytist.json)、[playback HTML](examples/Introducing%20Keytist.html)）。下载 HTML 后可直接用浏览器播放；在 Keytist 中打开 JSON 可继续编辑。详见[样例用法与素材声明](examples/README.md)。

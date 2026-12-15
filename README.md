@@ -24,6 +24,12 @@ npm start
 
 Open [http://127.0.0.1:4178](http://127.0.0.1:4178). Press **⌘S / Ctrl+S** to write an editable JSON file. Choose **Export → HTML** to publish a presentation with its interactions intact.
 
+## Export a talk
+
+- **PDF** previews the selected slides. Standard PDF keeps text selectable and renders one sheet at a time with a locally installed Chrome, Chromium, or Edge. You can also use the browser’s print dialog.
+- For **interactive slides**, pause the animation in the PDF preview and freeze the states you want. Each frame becomes a static image in the PDF. Use HTML to keep the interactions.
+- **PPTX** offers an editable version and an image-only version. Use the latter to keep the layout on a computer without your fonts. Both omit embedded webpages and animations.
+
 ## Try the examples
 
 The release ZIP includes the five-slide showcase in both languages: **English** ([editable JSON](examples/Introducing%20Keytist.json), [playback HTML](examples/Introducing%20Keytist.html)) and **中文** ([可编辑 JSON](examples/Keytist介绍样稿.json), [播放 HTML](examples/Keytist介绍样稿.html)). Download HTML to play it in a browser, or open JSON in Keytist to edit. See [example instructions and credits](examples/README.md).

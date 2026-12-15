@@ -45,6 +45,7 @@ const slideTabs = [
 const multiSelectTabs = [
   { label: '样式（多选）', key: ToolbarStates.MULTI_STYLE },
   { label: '位置（多选）', key: ToolbarStates.MULTI_POSITION },
+  { label: '动画', key: ToolbarStates.EL_ANIMATION },
 ]
 
 const setToolbarState = (value: ToolbarStates) => {

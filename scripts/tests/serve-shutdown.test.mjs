@@ -14,7 +14,7 @@ test('shutdown waits for an active slow save and repeated signals cannot truncat
   await fs.mkdir(path.join(project, 'scripts'), { recursive: true })
   await fs.mkdir(path.join(project, 'dist'))
   await fs.writeFile(path.join(project, 'dist/index.html'), '<!doctype html><title>Keytist isolated shutdown</title>')
-  for (const name of ['serve.mjs', 'local-files.mjs', 'font-catalog.mjs']) await fs.copyFile(new URL(`../${name}`, import.meta.url), path.join(project, 'scripts', name))
+  for (const name of ['serve.mjs', 'pdf-renderer.mjs', 'local-files.mjs', 'font-catalog.mjs']) await fs.copyFile(new URL(`../${name}`, import.meta.url), path.join(project, 'scripts', name))
   const child = spawn(process.execPath, ['scripts/serve.mjs'], {
     cwd: project,
     env: { ...process.env, STUDIO_PORT: '0', STUDIO_OUTPUT_DIR: path.join(directory, 'output'), STUDIO_SETTINGS_DIR: path.join(directory, 'settings') },

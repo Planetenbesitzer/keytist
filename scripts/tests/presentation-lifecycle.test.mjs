@@ -8,9 +8,41 @@ const source = await readFile(new URL('../../src/views/Screen/hooks/useExecPlay.
 const compiled = ts.transpileModule(source, {
   compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.CommonJS },
 }).outputText
+const animations = {}
+const animationSource = await readFile(new URL('../../src/utils/slideAnimations.ts', import.meta.url), 'utf8')
+new Function('exports', ts.transpileModule(animationSource, {
+  compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.CommonJS },
+}).outputText)(animations)
 
 const animation = (elId, trigger = 'click') => ({ elId, effect: 'fadeIn', duration: 1000, type: 'in', trigger })
 const group = (elId, autoNext = false) => ({ animations: [animation(elId)], autoNext })
+
+test('offline builds support stepping, automatic continuation and restoring the current step after printing', async () => {
+  const viewer = {}
+  const viewerSource = await readFile(new URL('../../src/utils/viewerAnimations.ts', import.meta.url), 'utf8')
+  new Function('exports', 'window', ts.transpileModule(viewerSource, {
+    compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.CommonJS },
+  }).outputText)(viewer, { matchMedia: () => ({ matches: true }) })
+  const nodes = ['arrow', 'caption', 'detail'].map(buildId => ({ dataset: { buildId }, style: {}, firstElementChild: {} }))
+  const visible = () => nodes.filter(node => node.style.display !== 'none').map(node => node.dataset.buildId)
+  const player = viewer.createViewerAnimations({ querySelectorAll: () => nodes },
+    [group('arrow', true), group('caption'), group('detail')], animations.startWipe, () => {})
+  player.enter(false)
+  assert.deepEqual(visible(), [])
+  assert.equal(player.step(-1), false)
+  assert.equal(player.step(1), true)
+  await new Promise(resolve => setImmediate(resolve))
+  assert.deepEqual(visible(), ['arrow', 'caption'])
+  player.suspend()
+  assert.deepEqual(visible(), ['arrow', 'caption', 'detail'])
+  player.render()
+  assert.deepEqual(visible(), ['arrow', 'caption'])
+  player.step(-1)
+  assert.deepEqual(visible(), ['arrow'])
+  player.enter(true)
+  assert.equal(player.step(1), false)
+  assert.deepEqual(visible(), ['arrow', 'caption', 'detail'])
+})
 
 // Execute the production hook with controlled DOM animation events and lifecycle
 // callbacks, including callbacks already queued when navigation cancels a run.
@@ -89,6 +121,7 @@ const fixture = (sequences = [[group('a', true), group('b')], []]) => {
     '@/configs/animation': { ANIMATION_CLASS_PREFIX: 'animate__' },
     '@/utils/message': { default: { success() {} } },
     '@/utils/presentationKeyboard': { presentationKey: () => undefined },
+    '@/utils/slideAnimations': animations,
   }
   const exports = {}
   new Function('require', 'exports', 'window', 'document', 'BroadcastChannel', compiled)(name => {
@@ -106,6 +139,36 @@ const fixture = (sequences = [[group('a', true), group('b')], []]) => {
     },
   }
 }
+
+test('simultaneous wipes share a slide-space edge, followed by the actual CSS keyframe name', () => {
+  const slide = {
+    elements: [
+      { id: 'left', type: 'text', left: 70, width: 200 },
+      { id: 'right', type: 'image', left: 650, width: 100 },
+      { id: 'arrow', type: 'line', left: 90, width: 4, start: [0, 0], end: [800, 0], points: ['', 'arrow'] },
+      { id: 'after', type: 'text', left: 200, width: 100 },
+    ],
+    animations: ['arrow', 'left', 'right'].map((id, i) => ({
+      ...animation(id, i ? 'meantime' : 'click'), effect: 'wipeRight', duration: i ? 500 : 1500,
+    })).concat(animation('after', 'auto')),
+  }
+  const before = JSON.stringify(slide)
+  const groups = animations.groupSlideAnimations(slide)
+  assert.equal(groups.length, 2)
+  assert.equal(groups[0].autoNext, true)
+  for (const item of groups[0].animations) {
+    const x = slide.elements.find(el => el.id === item.elId).left
+    assert.equal(item.duration, 1500)
+    assert.equal(item.wipe.start + x, 70)
+    assert.equal(item.wipe.end + x, 890)
+  }
+  assert.equal(groups[0].animations[0].wipe.arrowLength, 800)
+  assert.equal(JSON.stringify(slide), before)
+  const state = fixture([[group('a', true), group('b')]])
+  state.player.execNext()
+  state.elements.get('a').finish({ animationName: 'fadeIn' })
+  assert.equal(state.player.animationIndex.value, 2)
+})
 
 test('jumping during an auto-next animation discards its late completion', () => {
   const state = fixture()

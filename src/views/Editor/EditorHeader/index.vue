@@ -25,9 +25,9 @@
       <button class="html-button" :title="currentSlide?.html ? t('编辑本页 HTML') : t('导入 HTML 网页')" @click="openHtml(currentSlide?.html ? 'edit' : 'import')"><span class="html-glyph">&lt;/&gt;</span> HTML</button>
       <button class="html-button publish" @click="mainStore.setDialogForExport('html')">{{ t("导出") }}</button>
       <span class="header-divider"></span>
-      <Popover trigger="click" placement="bottom-end" v-model:value="menuVisible">
+      <Popover ref="menu" trigger="click" placement="bottom-end" v-model:value="menuVisible">
         <template #content>
-          <div class="document-menu" @click="menuVisible = false">
+          <div class="document-menu" @click="menu?.hide()">
             <PopoverMenuItem @click="mainStore.setDialogForExport('html')">{{ t("导出 HTML 网页…") }}</PopoverMenuItem>
             <PopoverMenuItem @click="openHtml('import')">{{ t("导入 HTML 网页…") }}</PopoverMenuItem>
             <PopoverMenuItem v-if="currentSlide?.html" @click="openHtml('edit')">{{ t("编辑本页 HTML…") }}</PopoverMenuItem>
@@ -99,6 +99,7 @@ const titleInput = ref<HTMLInputElement>()
 const hotkeyDrawerVisible = ref(false)
 const aboutVisible = ref(false)
 const menuVisible = ref(false)
+const menu = ref<InstanceType<typeof Popover>>()
 const downloadDocument = async () => {
   try {
     await downloadLocalDocument()

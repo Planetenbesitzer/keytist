@@ -6,7 +6,7 @@
       card
       @update:value="key => setDialogForExport(key as DialogForExportTypes)" 
     />
-    <div class="content" :style="dialogForExport === 'pdf' ? { height: 'min(76vh, 730px)' } : undefined">
+    <div class="content" :style="dialogForExport === 'pdf' ? { height: 'min(76vh, 636px)' } : undefined">
       <component :is="currentDialogComponent" @close="setDialogForExport('')"></component>
     </div>
   </div>
@@ -23,7 +23,6 @@ import ExportImage from './ExportImage.vue'
 import ExportJSON from './ExportJSON.vue'
 import ExportPDF from './ExportPDF.vue'
 import ExportPPTX from './ExportPPTX.vue'
-import ExportSpecificFile from './ExportSpecificFile.vue'
 import Tabs from '@/components/Tabs.vue'
 
 interface TabItem {
@@ -38,7 +37,6 @@ const setDialogForExport = mainStore.setDialogForExport
 
 const tabs: TabItem[] = [
   { key: 'html', label: '导出 HTML' },
-  { key: 'pptist', label: '导出 PPTIST 文件' },
   { key: 'pptx', label: '导出 PPTX' },
   { key: 'image', label: '导出图片' },
   { key: 'json', label: '导出 JSON' },
@@ -52,7 +50,6 @@ const currentDialogComponent = computed<unknown>(() => {
     'json': ExportJSON,
     'pdf': ExportPDF,
     'pptx': ExportPPTX,
-    'pptist': ExportSpecificFile,
   }
   if (dialogForExport.value) return dialogMap[dialogForExport.value] || null
   return null

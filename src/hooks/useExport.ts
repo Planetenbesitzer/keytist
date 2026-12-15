@@ -9,14 +9,14 @@ import type { PPTElementOutline, PPTElementShadow, PPTElementLink, PPTImageEleme
 import { getElementRange, getLineElementPath, getTableSubThemeColor } from '@/utils/element'
 import { type AST, toAST } from '@/utils/htmlParser'
 import { type SvgPoints, toPoints } from '@/utils/svgPathParser'
-import { encrypt } from '@/utils/crypto'
 import { svg2Base64 } from '@/utils/svg2Base64'
 import message from '@/utils/message'
-import { getLocalDocument, downloadLocalDocument } from '@/services/localDocument'
+import { downloadLocalDocument } from '@/services/localDocument'
 import { getAudioExtension } from '@/utils/nativeAudio'
 import { getVideoExtension } from '@/utils/nativeVideo'
 import { embedMediaSources } from '@/utils/nativeMedia'
 import { preparePptxImageSource } from '@/utils/pptxImage'
+import { decodeTextEntities, pptxFontFace, preserveTextLines } from '@/utils/pptxText'
 import { preparePptxImageShadow } from '@/utils/pptxImageShadow'
 import { assertExportImagesReady } from '@/utils/exportImageReadiness'
 import { preparePptxInlineMathText } from '@/utils/inlineMathExport'
@@ -33,7 +33,7 @@ interface ExportImageConfig {
 
 export default () => {
   const slidesStore = useSlidesStore()
-  const { slides, theme, viewportRatio, title, viewportSize } = storeToRefs(slidesStore)
+  const { theme, viewportRatio, title, viewportSize } = storeToRefs(slidesStore)
 
   const defaultFontSize = 16
 
@@ -98,62 +98,47 @@ export default () => {
   }
 
   // 导出图片版PPTX
-  const exportImagePPTX = async (domRefs: NodeListOf<Element>) => {
-    if (exporting.value) return false
+  const exportImagePPTX = async (pages: number[], mount: (page: number) => Promise<HTMLElement>, signal: AbortSignal) => {
+    if (exporting.value || !pages.length) return false
     exporting.value = true
     try {
-      await nextTick()
-      assertStaticSlides(domRefs)
-      await assertExportImagesReady(domRefs)
       const pptx = new pptxgen()
       setPPTXLayout(pptx)
-
-      const config: ExportImageConfig = {
-        quality: 1,
-        width: 1600,
-      }
-
-      const imgs = await Promise.all(Array.from(domRefs, domRef => {
-        const foreignObjectSpans = domRef.querySelectorAll('foreignObject [xmlns]')
-        foreignObjectSpans.forEach(spanRef => spanRef.removeAttribute('xmlns'))
-        return toJpeg(domRef as HTMLElement, config)
-      }))
-      for (const data of imgs) {
+      for (const page of pages) {
+        signal.throwIfAborted()
+        let data: string
+        try {
+          const node = await mount(page)
+          assertStaticSlides([node])
+          await assertExportImagesReady([node])
+          await document.fonts.ready
+          node.querySelectorAll('foreignObject [xmlns]').forEach(span => span.removeAttribute('xmlns'))
+          // Only one slide, cloned DOM and output canvas in memory at a time.
+          data = await toJpeg(node, { quality: 1, width: 1600 })
+          if (!data.startsWith('data:image/jpeg;base64,')) throw new Error(t('导出图片失败'))
+        }
+        catch (error) {
+          throw new Error(t('幻灯片 {pages} 导出失败，{error}', {
+            pages: page, error: error instanceof Error ? error.message : t('导出图片失败'),
+          }))
+        }
         const pptxSlide = pptx.addSlide()
         pptxSlide.addImage({
-          data,
-          x: 0,
-          y: 0,
+          data, x: 0, y: 0,
           w: viewportSize.value / ratioPx2Inch.value,
           h: viewportSize.value * viewportRatio.value / ratioPx2Inch.value,
         })
       }
+      signal.throwIfAborted()
       await pptx.writeFile({ fileName: `${title.value}.pptx` })
       return true
     }
     catch (error) {
-      message.error(error instanceof Error ? error.message : t('导出失败'))
+      if (!signal.aborted) message.error(error instanceof Error ? error.message : t('导出失败'))
       return false
     }
     finally {
       exporting.value = false
-    }
-  }
-
-  // 导出pptist文件（特有 .pptist 后缀文件）
-  const exportSpecificFile = async (_slides: Slide[]) => {
-    const json = {
-      ...getLocalDocument(),
-      slides: JSON.parse(JSON.stringify(_slides)) as Slide[],
-    }
-    const filename = `${title.value}.pptist`
-    try {
-      await embedMediaSources(json)
-      const blob = new Blob([encrypt(JSON.stringify(json))], { type: '' })
-      saveAs(blob, filename)
-    }
-    catch (error) {
-      message.error(error instanceof Error ? error.message : '文稿下载失败，请重试。')
     }
   }
 
@@ -210,7 +195,9 @@ export default () => {
         const styleAttr = 'attributes' in item ? item.attributes.find(attr => attr.key === 'style') : null
         if (styleAttr && styleAttr.value) {
           let hasGradient = false
-          const styleArr = styleAttr.value.split(';')
+          // DOM serialization quotes family names as &quot;...&quot;. Decode
+          // those entities before treating semicolons as CSS separators.
+          const styleArr = decodeTextEntities(styleAttr.value).split(';')
           for (const styleItem of styleArr) {
             const match = styleItem.match(/([^:]+):\s*(.+)/)
             if (match) {
@@ -256,7 +243,7 @@ export default () => {
           }
           if (item.tagName === 'a') {
             const attr = item.attributes.find(attr => attr.key === 'href')
-            styleObj['href'] = attr?.value || ''
+            styleObj['href'] = decodeTextEntities(attr?.value || '')
           }
           if (item.tagName === 'ul') {
             styleObj['list-type'] = 'ul'
@@ -279,11 +266,12 @@ export default () => {
           slices.push({ text: '', options: { breakLine: true } })
         }
         else if ('content' in item) {
-          const text = item.content.replace(/&nbsp;/g, ' ').replace(/&gt;/g, '>').replace(/&lt;/g, '<').replace(/&amp;/g, '&').replace(/\n/g, '')
+          const text = decodeTextEntities(item.content).replace(/\n/g, '')
           const options: pptxgen.TextPropsOptions = {}
 
           if (styleObj['font-size']) {
-            options.fontSize = parseInt(styleObj['font-size']) / ratioPx2Pt.value
+            const size = parseFloat(styleObj['font-size'])
+            if (Number.isFinite(size) && size > 0) options.fontSize = size / ratioPx2Pt.value
           }
           if (styleObj['color']) {
             options.color = formatColor(styleObj['color']).color
@@ -318,7 +306,7 @@ export default () => {
             if (styleObj['vertical-align'] === 'sub') options.subscript = true
           }
           if (styleObj['text-align']) options.align = styleObj['text-align'] as pptxgen.HAlign
-          if (styleObj['font-weight']) options.bold = styleObj['font-weight'] === 'bold'
+          if (styleObj['font-weight']) options.bold = styleObj['font-weight'] === 'bold' || Number(styleObj['font-weight']) >= 600
           if (styleObj['font-style']) options.italic = styleObj['font-style'] === 'italic'
           if (styleObj['font-family']) options.fontFace = styleObj['font-family']
           if (styleObj['href']) options.hyperlink = { url: styleObj['href'] }
@@ -442,18 +430,6 @@ export default () => {
     }
   }
 
-  // 获取超链接配置
-  const getLinkOption = (link: PPTElementLink): pptxgen.HyperlinkProps | null => {
-    const { type, target } = link
-    if (type === 'web') return { url: target }
-    if (type === 'slide') {
-      const index = slides.value.findIndex(slide => slide.id === target)
-      if (index !== -1) return { slide: index + 1 }
-    }
-
-    return null
-  }
-
   // 判断是否为Base64图片地址
   const isBase64Image = (url: string) => {
     const regex = /^data:image\/[^;]+;base64,/
@@ -469,10 +445,23 @@ export default () => {
 
   // Only native elements are converted. Embedded HTML is deliberately ignored;
   // adding every slide first preserves blank placeholders and slide numbering.
-  const buildPPTX = async (_slides: Slide[], masterOverwrite: boolean, ignoreMedia: boolean) => {
+  const buildPPTX = async (_slides: Slide[], masterOverwrite: boolean, ignoreMedia: boolean, pages?: number[]) => {
     if (!ignoreMedia) {
       _slides = JSON.parse(JSON.stringify(_slides)) as Slide[]
       await embedMediaSources({ slides: _slides })
+    }
+    // Internal relationships refer to positions in the exported subset.
+    const destinations = new Map(_slides.map((slide, i) => [slide.id, i + 1]))
+    const getLinkOption = (link: PPTElementLink, image = true): pptxgen.HyperlinkProps | null => {
+      if (!link.target) return null
+      if (link.type === 'web') {
+        // PptxGenJS 3.12 escapes text and shape links, but writes the image
+        // Target attribute verbatim (including & in a URL query string).
+        const url = image ? link.target.replace(/&/g, '&amp;').replace(/"/g, '&quot;').replace(/</g, '&lt;').replace(/>/g, '&gt;') : link.target
+        return { url }
+      }
+      const slide = destinations.get(link.target)
+      return link.type === 'slide' && slide ? { slide } : null
     }
     const preparedImages = new Map<PPTImageElement | string, string>()
     for (const [slideIndex, slide] of _slides.entries()) {
@@ -487,11 +476,14 @@ export default () => {
         try {
           const [start, end] = element?.clip?.range || [[0, 0], [100, 100]]
           const viewport = element ? { width: element.width / ((end[0] - start[0]) / 100), height: element.height / ((end[1] - start[1]) / 100) } : undefined
+          if (viewport && (![viewport.width, viewport.height].every(value => Number.isFinite(value) && value > 0))) {
+            throw new Error(t('图片裁剪范围无效。'))
+          }
           preparedImages.set(key, await preparePptxImageSource(source, viewport))
         }
         catch (error) {
           throw new Error(t('第 {page} 页图片 {label}：{error}', {
-            page: slideIndex + 1,
+            page: pages?.[slideIndex] ?? slideIndex + 1,
             label,
             error: error instanceof Error ? error.message : t('无法读取图片。'),
           }))
@@ -589,7 +581,7 @@ export default () => {
             fontSize: defaultFontSize / ratioPx2Pt.value,
             fontFace: '微软雅黑',
             color: '#000000',
-            valign: el.vAlign || 'top',
+            valign: el.fixedHeight ? el.vAlign || 'top' : 'top',
             margin: [inset[3], inset[1], inset[2], inset[0]].map(item => item / ratioPx2Pt.value) as [number, number, number, number],
             paraSpaceBefore: 5 / ratioPx2Pt.value,
             lineSpacingMultiple: 1.5 / 1.25,
@@ -609,9 +601,7 @@ export default () => {
           if (el.opacity !== undefined) options.transparency = (1 - el.opacity) * 100
           if (el.paragraphSpace !== undefined) options.paraSpaceBefore = el.paragraphSpace / ratioPx2Pt.value
           if (el.vertical) options.vert = 'eaVert'
-          if (!el.fixedHeight) options.fit = 'resize'
-
-          pptxSlide.addText(textProps, options)
+          pptxSlide.addText(await preserveTextLines(textProps, options, ratioPx2Pt.value), options)
         }
 
         else if (el.type === 'image') {
@@ -654,18 +644,23 @@ export default () => {
             const [startX, startY] = start
             const [endX, endY] = end
 
-            const originW = el.width / ((endX - startX) / ratioPx2Inch.value)
-            const originH = el.height / ((endY - startY) / ratioPx2Inch.value)
-
-            options.w = originW / ratioPx2Inch.value
-            options.h = originH / ratioPx2Inch.value
+            // Crop coordinates are percentages of the original image. Only
+            // the visible rectangle is in slide pixels, regardless of DPI.
+            const w = el.width / ratioPx2Inch.value
+            const h = el.height / ratioPx2Inch.value
+            const originalW = w * 100 / (endX - startX)
+            const originalH = h * 100 / (endY - startY)
+            // PptxGenJS treats numbers >= 100 as EMUs. A narrow crop can
+            // exceed this threshold even on a ten-inch slide.
+            const length = (inches: number) => inches < 100 ? inches : Math.round(inches * 914400)
+            options.w = length(originalW)
+            options.h = length(originalH)
 
             options.sizing = {
               type: 'crop',
-              x: startX / ratioPx2Inch.value * originW / ratioPx2Inch.value,
-              y: startY / ratioPx2Inch.value * originH / ratioPx2Inch.value,
-              w: (endX - startX) / ratioPx2Inch.value * originW / ratioPx2Inch.value,
-              h: (endY - startY) / ratioPx2Inch.value * originH / ratioPx2Inch.value,
+              x: length(startX / 100 * originalW),
+              y: length(startY / 100 * originalH),
+              w: length(w), h: length(h),
             }
           }
 
@@ -732,7 +727,7 @@ export default () => {
             if (el.outline?.width) options.line = getOutlineOption(el.outline)
             if (el.rotate) options.rotate = el.rotate
             if (el.link) {
-              const linkOption = getLinkOption(el.link)
+              const linkOption = getLinkOption(el.link, false)
               if (linkOption) options.hyperlink = linkOption
             }
 
@@ -767,7 +762,9 @@ export default () => {
                 fontSize: defaultFontSize / ratioPx2Pt.value,
                 fontFace: '微软雅黑',
                 color: '#000000',
-                paraSpaceBefore: 5 / ratioPx2Pt.value,
+                paraSpaceBefore: (el.text.paragraphSpace ?? 5) / ratioPx2Pt.value,
+                lineSpacingMultiple: (el.text.lineHeight || 1.5) / 1.25,
+                charSpacing: (el.text.wordSpace || 0) / ratioPx2Pt.value,
                 margin: [inset[3], inset[1], inset[2], inset[0]].map(item => item / ratioPx2Pt.value) as [number, number, number, number],
                 valign: el.text.align,
               }
@@ -775,7 +772,7 @@ export default () => {
               if (el.text.defaultColor) options.color = formatColor(el.text.defaultColor).color
               if (el.text.defaultFontName) options.fontFace = el.text.defaultFontName
 
-              pptxSlide.addText(textProps, options)
+              pptxSlide.addText(await preserveTextLines(textProps, options, ratioPx2Pt.value), options)
             }
           }
           if (el.pattern) {
@@ -959,7 +956,7 @@ export default () => {
                 underline: { style: cell.style?.underline ? 'sng' : 'none' },
                 align: cell.style?.align || 'left',
                 valign: 'middle',
-                fontFace: cell.style?.fontname || '微软雅黑',
+                fontFace: pptxFontFace(cell.style?.fontname || '微软雅黑'),
                 fontSize: (cell.style?.fontsize ? parseInt(cell.style?.fontsize) : 14) / ratioPx2Pt.value,
               }
               let fillColor: FormatColor | null = null
@@ -1034,6 +1031,7 @@ export default () => {
             w: el.width / ratioPx2Inch.value,
             h: el.height / ratioPx2Inch.value,
           }
+          if (el.rotate) options.rotate = el.rotate
           if (el.link) {
             const linkOption = getLinkOption(el.link)
             if (linkOption) options.hyperlink = linkOption
@@ -1077,11 +1075,11 @@ export default () => {
   }
 
   // 导出PPTX文件
-  const exportPPTX = async (_slides: Slide[], masterOverwrite: boolean, ignoreMedia: boolean) => {
+  const exportPPTX = async (_slides: Slide[], masterOverwrite: boolean, ignoreMedia: boolean, pages?: number[]) => {
     if (exporting.value) return false
     exporting.value = true
     try {
-      const pptx = await buildPPTX(_slides, masterOverwrite, ignoreMedia)
+      const pptx = await buildPPTX(_slides, masterOverwrite, ignoreMedia, pages)
       await pptx.writeFile({ fileName: `${title.value}.pptx` })
       return true
     }
@@ -1099,7 +1097,6 @@ export default () => {
     exportImage,
     exportImagePPTX,
     exportJSON,
-    exportSpecificFile,
     exportPPTX,
   }
 }

@@ -20,6 +20,7 @@ const loadUtility = async relative => {
 }
 const { prepareStaticPptxSlides, getPptxHtmlOmissions } = await loadUtility('src/utils/pptxStaticSlides.ts')
 const { toAST } = await loadUtility('src/utils/htmlParser/index.ts')
+const { decodeTextEntities, preserveTextLines, pptxFontFace } = await loadUtility('src/utils/pptxText.ts')
 const { toPoints } = await loadUtility('src/utils/svgPathParser.ts')
 const { getAudioExtension } = await loadUtility('src/utils/nativeAudio.ts')
 const { getVideoExtension } = await loadUtility('src/utils/nativeVideo.ts')
@@ -66,7 +67,7 @@ test('PPTX omission notice counts only the selected webpages and identifies blan
   assert.deepEqual(getPptxHtmlOmissions([slides[3]]), { embeddedPageCount: 0, webOnlyPageCount: 0 })
 })
 
-const createPptxWriter = async () => {
+const createPptxWriter = async (width = 1000) => {
   const source = await fs.readFile(path.join(root, 'src/hooks/useExport.ts'), 'utf8')
   const ast = ts.createSourceFile('useExport.ts', source, ts.ScriptTarget.Latest, true)
   const variable = name => {
@@ -80,15 +81,15 @@ const createPptxWriter = async () => {
     return `const ${declaration.getText(ast)};`
   }
   const moduleSource = `
-    const viewportSize = { value: 1000 }, viewportRatio = { value: 0.5625 };
-    const ratioPx2Inch = { value: 100 }, ratioPx2Pt = { value: 100 / 72 }, defaultFontSize = 16;
+    const viewportSize = { value: ${width} }, viewportRatio = { value: 0.5625 };
+    const ratioPx2Inch = { value: viewportSize.value / 10 }, ratioPx2Pt = { value: ratioPx2Inch.value / 72 }, defaultFontSize = 16;
     ${['setPPTXLayout', 'formatColor', 'formatHTML', 'formatPoints', 'isBase64Image', 'isSVGImage', 'buildPPTX'].map(variable).join('\n')}
     return buildPPTX;
   `
   const compiled = ts.transpileModule(moduleSource, { compilerOptions: { target: ts.ScriptTarget.ES2022 } }).outputText
   const imageSources = []
-  const writer = new Function('pptxgen', 'tinycolor', 'toAST', 'toPoints', 'getAudioExtension', 'getVideoExtension', 'embedMediaSources', 'preparePptxImageSource', 'preparePptxImageShadow', 'preparePptxInlineMathText', compiled)(
-    PptxGenJS, tinycolor, toAST, toPoints, getAudioExtension, getVideoExtension, embedMediaSources,
+  const writer = new Function('pptxgen', 'tinycolor', 'toAST', 'toPoints', 'getAudioExtension', 'getVideoExtension', 'embedMediaSources', 'decodeTextEntities', 'preserveTextLines', 'pptxFontFace', 'preparePptxImageSource', 'preparePptxImageShadow', 'preparePptxInlineMathText', compiled)(
+    PptxGenJS, tinycolor, toAST, toPoints, getAudioExtension, getVideoExtension, embedMediaSources, decodeTextEntities, preserveTextLines, pptxFontFace,
     source => {
       imageSources.push(source); return Promise.resolve(source)
     },
@@ -97,6 +98,85 @@ const createPptxWriter = async () => {
   )
   return { writer, imageSources }
 }
+
+test('PPTX preserves crop percentages and visible bounds independently of the canvas width', async () => {
+  for (const width of [800, 1000, 1280, 1600, 1920]) {
+    const { writer } = await createPptxWriter(width)
+    const element = { id: 'image', type: 'image', left: width / 8, top: width / 16, width: width / 4, height: width / 8, rotate: 0, src: png }
+    const slides = deepFreeze([{ id: 'test', elements: [
+      { ...element, clip: { range: [[20, 10], [80, 90]], shape: 'rect' } },
+      { ...element, id: 'full', clip: { range: [[0, 0], [100, 100]], shape: 'rect' } },
+      { ...element, id: 'strip', clip: { range: [[45, 85], [46, 86]], shape: 'rect' } },
+    ] }])
+    const pptx = await writer(slides, false, true)
+    const zip = await JSZip.loadAsync(await pptx.write({ outputType: 'nodebuffer' }))
+    const page = await zip.file('ppt/slides/slide1.xml').async('string')
+    assert.match(page, /<a:srcRect l="20000" r="20000" t="10000" b="10000"/)
+    assert.match(page, /<a:srcRect l="0" r="0" t="0" b="0"/)
+    assert.match(page, /<a:srcRect l="45000" r="54000" t="85000" b="14000"/)
+    assert.equal((page.match(/<a:off x="1143000" y="571500"\/>\s*<a:ext cx="2286000" cy="1143000"\/>/g) || []).length, 3)
+  }
+})
+
+test('PPTX exports the installed family name for each bundled typeface', async () => {
+  const { fonts } = JSON.parse(await fs.readFile(path.join(root, 'src/configs/bundledFontMetadata.json'), 'utf8'))
+  for (const { key, family } of fonts) assert.equal(pptxFontFace(key), family)
+})
+
+test('PPTX keeps measured wraps across styled runs separate from paragraph breaks', async () => {
+  // The first run wraps internally, then the bold span begins on its own line.
+  const tops = [[0, 0, 0, 20, 20], [40, 40], [60]]
+  let top, removed = false
+  const previous = globalThis.document
+  globalThis.document = {
+    fonts: { ready: Promise.resolve() },
+    body: { appendChild() {} },
+    createElement: () => ({ style: {}, appendChild() {}, setAttribute() {}, remove() {
+      removed = true
+    } }),
+    createTextNode: data => ({ data, length: data.length, tops: tops.shift() }),
+    createRange: () => ({
+      setStart(node, offset) {
+        top = node.tops[offset]
+      },
+      setEnd() {},
+      getBoundingClientRect: () => ({ top, bottom: top + 16, height: 16 }),
+    }),
+  }
+  try {
+    const box = { w: 2, fontSize: 12, lineSpacingMultiple: 1 }
+    const runs = await preserveTextLines([
+      { text: 'abcde', options: {} }, { text: 'fg', options: { bold: true, breakLine: true } }, { text: 'h', options: {} },
+    ], box, 2)
+    assert.deepEqual(runs.map(run => run.text), ['abc', 'de', 'fg', 'h'])
+    assert.deepEqual(runs.map(run => run.options.softBreakBefore), [false, true, true, false])
+    assert.equal(runs[2].options.bold, true)
+    assert.equal(runs[2].options.breakLine, true)
+    assert.equal(box.wrap, false)
+    assert.equal(removed, true)
+  }
+  finally {
+    if (previous === undefined) delete globalThis.document
+    else globalThis.document = previous
+  }
+})
+
+test('editable PPTX text keeps valid font names, fractional sizes, line height and fixed frames', async () => {
+  const { writer } = await createPptxWriter(1600)
+  const slides = deepFreeze([{ id: 'test', elements: [
+    text('label', '<span style="font-family:&quot;Times New Roman&quot;,serif;font-size:62.5px;font-weight:600;">A &amp; B</span>'),
+    text('other', 'More', { defaultFontName: 'A & B, sans-serif' }),
+  ] }])
+  const pptx = await writer(slides, false, true)
+  const zip = await JSZip.loadAsync(await pptx.write({ outputType: 'nodebuffer' }))
+  const page = await zip.file('ppt/slides/slide1.xml').async('string')
+  assert.match(page, /typeface="Times New Roman"/)
+  assert.match(page, /typeface="A &amp; B"/)
+  assert.match(page, /sz="2813" b="1"/)
+  assert.match(page, /<a:spcPts val="4219"/)
+  assert.match(page, /<a:t>A &amp; B<\/a:t>/)
+  assert.doesNotMatch(page, /<a:spAutoFit|&quot"|sans-serif/)
+})
 
 test('production PPTX writer keeps mixed-page native text, pictures, equations, shapes and blank page order', async () => {
   const { writer, imageSources } = await createPptxWriter()
@@ -184,4 +264,20 @@ test('production PPTX writer embeds legacy video bytes and leaves the source sli
   finally {
     URL.revokeObjectURL(url)
   }
+})
+
+test('partial PPTX uses selected slide positions and escapes query strings exactly once', async () => {
+  const { writer } = await createPptxWriter(1600)
+  const image = { type: 'image', left: 0, top: 0, width: 40, height: 40, rotate: 0, src: png }
+  const slides = deepFreeze([
+    { id: 'second', elements: [{ ...image, id: 'next', link: { type: 'slide', target: 'fourth' } }] },
+    { id: 'third', elements: [{ ...image, id: 'outside', link: { type: 'slide', target: 'first' } }] },
+    { id: 'fourth', elements: [{ ...image, id: 'web', link: { type: 'web', target: 'https://example.org/?a=1&b=2' } }] },
+  ])
+  const pptx = await writer(slides, false, true, [2, 3, 4])
+  const zip = await JSZip.loadAsync(await pptx.write({ outputType: 'nodebuffer' }))
+  const rels = n => zip.file(`ppt/slides/_rels/slide${n}.xml.rels`).async('string')
+  assert.match(await rels(1), /Target="slide3.xml"/)
+  assert.doesNotMatch(await rels(2), /Target="slide\d+\.xml"/)
+  assert.match(await rels(3), /Target="https:\/\/example.org\/\?a=1&amp;b=2"/)
 })

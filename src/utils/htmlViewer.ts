@@ -1,3 +1,5 @@
+import { startWipe } from './slideAnimations'
+import { createViewerAnimations } from './viewerAnimations'
 import { getHtmlPlacementTransform } from './htmlPlacement'
 import { presentationKey, withPresentationKeyboard } from './presentationKeyboard'
 
@@ -48,6 +50,11 @@ const previous=document.getElementById('previous'),next=document.getElementById(
 let current=Math.max(0,Math.min(payload.pages.length-1,(Number(location.hash.slice(1))||1)-1)),printing=false,nativeReady=typeof payload.fontCss!=='string';const frameLoads=new Map(),navigationFrames=new Map();
 const fontStatus={state:nativeReady?'legacy':'loading',nativeFaces:0,pages:{}};window.__slideStudioFontStatus=fontStatus;
 const sections=payload.pages.map((page,index)=>{const section=document.createElement('section');section.className='viewer-page';section.dataset.slideId=page.id;section.setAttribute('aria-label',((payload.labels&&payload.labels.slide)||'Slide')+' '+(index+1));section.style.width=payload.width+'px';section.style.height=payload.height+'px';if(!nativeReady)section.style.visibility='hidden';section.innerHTML=page.markup;stage.appendChild(section);return section});
+const buildPlayer=${createViewerAnimations.toString()},startWipe=${startWipe.toString()};
+const builds=payload.pages.map((page,i)=>page.builds?.length?buildPlayer(sections[i],page.builds,startWipe,updateControls):null);
+let displayed=-1;
+function updateControls(){previous.disabled=current===0&&!builds[current]?.hasPrevious;next.disabled=current===sections.length-1&&!builds[current]?.hasNext}
+function step(direction){if(!printing&&nativeReady&&!builds[current]?.step(direction))show(current+direction)}
 function fontError(error,section){const message='内嵌字体加载失败，已停止展示以避免字体替换和换行重叠。'+(error&&error.message?' '+error.message:'');fontStatus.state='error';fontStatus.message=message;const notice=document.createElement('div');notice.setAttribute('role','alert');notice.style.cssText='position:absolute;inset:0;z-index:2147483647;display:flex;align-items:center;justify-content:center;padding:40px;background:#fff;color:#a31515;font:20px/1.6 sans-serif;white-space:pre-wrap;';notice.textContent=message;(section||stage).appendChild(notice);if(section)section.style.visibility='visible';return error}
 function notifyPlayback(index,active,force=false){const entry=navigationFrames.get(index);if(entry?.ready&&entry.frame.isConnected&&(force||entry.playbackActive!==!!active)){entry.playbackActive=!!active;entry.frame.contentWindow.postMessage({type:'keytist:playback',active:!!active},'*')}}
 function mount(index){
@@ -69,15 +76,21 @@ content.appendChild(frame);section.insertBefore(content,section.firstChild);setT
 });frameLoads.set(index,operation);return operation
 }
 function fit(){const scale=Math.min(stage.clientWidth/payload.width,stage.clientHeight/payload.height);sections.forEach(section=>{section.style.transform='scale('+Math.max(.01,scale)+')'})}
-function show(index){if(printing||!nativeReady)return;current=Math.max(0,Math.min(sections.length-1,index));sections.forEach((section,i)=>{section.hidden=i!==current;section.setAttribute('aria-hidden',String(i!==current));if(i!==current){notifyPlayback(i,false);section.querySelectorAll('video,audio').forEach(media=>media.pause());if(payload.pages[i].source){section.querySelector(':scope > .html-content')?.remove();frameLoads.delete(i);navigationFrames.delete(i)}}});const visibleIndex=current;mount(visibleIndex).then(()=>{if(!printing&&visibleIndex===current)notifyPlayback(visibleIndex,true)}).catch(error=>fontError(error,sections[visibleIndex]));sections[current].querySelectorAll('[data-autoplay="true"]').forEach(media=>media.play().catch(()=>{}));counter.textContent=(current+1)+' / '+sections.length;previous.disabled=current===0;next.disabled=current===sections.length-1;try{history.replaceState(null,'','#'+(current+1))}catch{};fit()}
-previous.addEventListener('click',()=>show(current-1));next.addEventListener('click',()=>show(current+1));
-function navigateKey(key){if(['ArrowRight','PageDown',' '].includes(key))show(current+1);else if(['ArrowLeft','PageUp'].includes(key))show(current-1);else if(key==='Home')show(0);else if(key==='End')show(sections.length-1)}
+function show(index){if(printing||!nativeReady)return;current=Math.max(0,Math.min(sections.length-1,index));sections.forEach((section,i)=>{section.hidden=i!==current;section.setAttribute('aria-hidden',String(i!==current));if(i!==current){notifyPlayback(i,false);section.querySelectorAll('video,audio').forEach(media=>media.pause());if(payload.pages[i].source){section.querySelector(':scope > .html-content')?.remove();frameLoads.delete(i);navigationFrames.delete(i)}}});
+if(displayed!==current){
+  builds[displayed]?.suspend();
+  builds[current]?.enter(displayed>current);
+  displayed=current;
+}
+const visibleIndex=current;mount(visibleIndex).then(()=>{if(!printing&&visibleIndex===current)notifyPlayback(visibleIndex,true)}).catch(error=>fontError(error,sections[visibleIndex]));sections[current].querySelectorAll('[data-autoplay="true"]').forEach(media=>media.play().catch(()=>{}));counter.textContent=(current+1)+' / '+sections.length;updateControls();try{history.replaceState(null,'','#'+(current+1))}catch{};fit()}
+previous.addEventListener('click',()=>step(-1));next.addEventListener('click',()=>step(1));
+function navigateKey(key){if(['ArrowRight','PageDown',' '].includes(key))step(1);else if(['ArrowLeft','PageUp'].includes(key))step(-1);else if(key==='Home')show(0);else if(key==='End')show(sections.length-1)}
 document.addEventListener('keydown',event=>{const key=presentationKey(event,'viewer');if(key){event.preventDefault();navigateKey(key)}});
 window.addEventListener('message',event=>{if(event.data?.type==='keytist:playback-ready'){for(const[index,entry]of navigationFrames){if(entry.frame.isConnected&&event.source===entry.frame.contentWindow){entry.ready=true;notifyPlayback(index,!printing&&nativeReady&&index===current,true);break}}return}const active=navigationFrames.get(current);if(printing||!active||!active.frame.isConnected||event.source!==active.frame.contentWindow||event.data?.studioSlideKey!==active.token||typeof event.data.key!=='string')return;navigateKey(event.data.key)});
 stage.addEventListener('click',event=>{const anchor=event.target.closest('a[href]');if(anchor)return;const web=event.target.closest('[data-web-link]');if(web){window.open(web.dataset.webLink,'_blank','noopener,noreferrer');return}const link=event.target.closest('[data-slide-link]');if(link){const index=payload.pages.findIndex(page=>page.id===link.dataset.slideLink);if(index>=0)show(index)}});
 document.getElementById('fullscreen').addEventListener('click',()=>{const action=document.fullscreenElement?document.exitFullscreen():document.documentElement.requestFullscreen();if(action)action.catch(()=>{})});
-function printLayout(){printing=true;document.body.classList.add('is-printing');sections.forEach((section,index)=>{notifyPlayback(index,false);section.querySelectorAll('video,audio').forEach(media=>media.pause());section.hidden=false;section.setAttribute('aria-hidden','false')})}
+function printLayout(){printing=true;builds[current]?.suspend();document.body.classList.add('is-printing');sections.forEach((section,index)=>{notifyPlayback(index,false);section.querySelectorAll('video,audio').forEach(media=>media.pause());section.hidden=false;section.setAttribute('aria-hidden','false')})}
 async function preparePrint(){await fontPreparation;printLayout();await Promise.all(payload.pages.map((_,index)=>mount(index)));await document.fonts.ready;await Promise.all([...document.images].map(image=>image.decode().catch(()=>{})));await new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve)))}
-function finishPrint(){printing=false;document.body.classList.remove('is-printing');show(current)}
+function finishPrint(){printing=false;builds[current]?.render();document.body.classList.remove('is-printing');show(current)}
 document.getElementById('print').addEventListener('click',async()=>{try{await preparePrint();window.print()}catch(error){fontError(error)}});window.addEventListener('beforeprint',()=>{printLayout();payload.pages.forEach((_,index)=>mount(index).catch(error=>fontError(error,sections[index])))});window.addEventListener('afterprint',()=>requestAnimationFrame(()=>requestAnimationFrame(finishPrint)));window.addEventListener('resize',fit);window.addEventListener('hashchange',()=>show((Number(location.hash.slice(1))||1)-1));const fontPreparation=nativeReady?Promise.resolve():loadFontCss(payload.fontCss).then(async faces=>{await document.fonts.ready;nativeReady=true;fontStatus.state='ready';fontStatus.nativeFaces=faces.length;sections.forEach(section=>{section.style.visibility=''});show(current)}).catch(error=>{fontError(error);throw error});if(nativeReady)show(current);else fontPreparation.catch(()=>{});
 })();`

@@ -1,5 +1,6 @@
 export interface LocalOutputConfig {
   version: number
+  pdfSupported?: boolean
   outputDirectory: string
   token: string
 }

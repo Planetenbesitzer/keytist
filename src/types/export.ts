@@ -1,1 +1,1 @@
-export type DialogForExportTypes = 'html' | 'image' | 'pdf' | 'json' | 'pptx' | 'pptist' | ''
+export type DialogForExportTypes = 'html' | 'image' | 'pdf' | 'json' | 'pptx' | ''

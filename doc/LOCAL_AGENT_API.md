@@ -120,6 +120,18 @@ Agents may also edit a saved JSON directly and open that file in the editor.
 Use the browser API when inspecting or changing the currently visible document.
 No account or cloud document service is involved.
 
+## Timeline reveals
+
+For a left-to-right reveal, give each element an entry in `slide.animations`
+with a unique `id`, its `elId`, `type: 'in'`, `effect: 'wipeRight'` and a
+`duration` in milliseconds. Set the first trigger to `click` and subsequent
+triggers to `meantime` to reveal a horizontal arrow and its labels with one
+moving edge. The first wipe sets the duration for the group. Use another
+`click` to pause at a milestone, or `auto` to continue after the previous group.
+The moving tip applies to straight left-to-right arrows with a single end marker.
+The editor and newly exported HTML play timeline slides. HTML pages without a
+wipe retain their previous navigation. Print and PPTX show static objects.
+
 ## Inline equations in native text
 
 While editing a text box or shape text, place the caret between words and use
@@ -158,9 +170,9 @@ equation objects are unchanged.
 
 ## Native video
 
-Use **Media → Video → Upload video**, or paste/drop a video file. Local files are
-embedded before insertion, so JSON, browser autosave, undo, and `.pptist` retain
-the video after closing the page. Each video must be nonempty and at most 50 MiB;
+Use **Media → Video → Upload video**, or paste/drop a video file. The editor
+embeds local files before insertion so undo history, JSON, and browser autosave
+all retain the video. Each video must be nonempty and at most 50 MiB;
 base64 adds about one third to its stored size. MP4 and WebM are common choices;
 actual codec playback depends on the browser. The server's 200 MiB limit applies
 to the entire saved document, including all embedded media and fonts.
@@ -174,10 +186,10 @@ PPTX import also embeds its video bytes before applying the imported slides.
 
 ## Native audio
 
-Use **Media → Audio → Upload audio**, or paste/drop an audio file. Local files
-are embedded as `data:audio/...;base64,...` before insertion, so JSON save,
-download, browser autosave, undo, and `.pptist` export retain the sound after the
-page is closed. Each local audio file must be nonempty and at most 50 MiB;
+Use **Media → Audio → Upload audio**, or paste/drop an audio file. The editor
+embeds local files as `data:audio/...;base64,...` before insertion so undo history,
+saved or downloaded JSON, and browser autosave all retain the sound.
+Each local audio file must be nonempty and at most 50 MiB;
 base64 increases its stored size by about one third. MP3, WAV, M4A, and OGG are
 common choices; actual codec playback depends on the browser.
 
@@ -313,6 +325,30 @@ PDF-preview frames do not activate playback. A page may send
 `{ type: 'keytist:playback-ready' }` to request its current state. Autoplay is
 delegated to presentation frames, but browser user-activation policies still
 apply. Keep a manual mute/play control and preserve the user's mute choice.
+
+## Native PDF export
+
+For native-only slides the PDF panel previews a sheet with the selected margins
+and one, two or three slides. Choose all slides, the current slide, or an inclusive
+range. Original slide numbers remain unchanged. **Export PDF** uses the local
+Keytist server and an installed Chrome, Chromium or Edge when available.
+**Print** opens the browser's print dialog and also works on static deployments.
+
+Each sheet is prepared separately. A temporary headless browser renders it with
+scripts and external resources blocked. The editor combines the resulting PDF
+pages locally and reuses identical image and font streams. Text stays selectable
+and inline math retains its vector appearance. Exported elements keep HTTP(S)
+links and jumps to slides in the selected range, including their position on
+multi-slide sheets. Jumps outside the selection are omitted.
+A transient failure retries only
+that sheet once. Cancellation or a persistent failure discards the partial file.
+Peak image decoding depends on one sheet. The document and compressed PDF pages
+still occupy memory during export.
+
+The local server reports this capability with `pdfSupported` in its configuration.
+The renderer uses the same loopback, origin and session checks as file saving.
+It accepts a static print sheet and returns PDF bytes. There is no public browser
+export method. Use the editor controls for printing or exporting.
 
 ## Frozen-state PDF export
 

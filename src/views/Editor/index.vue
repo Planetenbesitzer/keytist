@@ -34,8 +34,9 @@
   <LatexEditorDialog />
 
   <Modal
-    :visible="!!dialogForExport" 
-    :width="680"
+    :visible="!!dialogForExport"
+    :width="dialogForExport === 'pdf' ? 940 : 680"
+    :contentStyle="dialogForExport === 'pdf' ? { maxWidth: '96vw' } : undefined"
     @closed="closeExportDialog()"
   >
     <ExportDialog />

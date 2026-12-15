@@ -174,3 +174,24 @@ export const HOTKEY_DOC = HOTKEY_ITEMS.map(section => ({
     value: item.value ? formatShortcut(item.value) : undefined,
   })),
 }))
+
+// Match both platform symbols and the names printed on the keyboard.
+const normalizeKeys = (value: string) => value.toLowerCase()
+  .replace(/⌘|command|cmd|control/g, 'ctrl').replace(/⇧/g, 'shift').replace(/⌥|option/g, 'alt')
+  .replace(/arrowup/g, '↑').replace(/arrowdown/g, '↓').replace(/arrowleft/g, '←').replace(/arrowright/g, '→')
+  .replace(/return/g, 'enter')
+
+export const searchHotkeys = (query: string, translate: (key: string) => string) => {
+  const words = normalizeKeys(query).split(/[\s+]+/).filter(Boolean)
+  if (!words.length) return HOTKEY_DOC
+  return HOTKEY_DOC.map(section => ({
+    ...section,
+    children: section.children.filter(({ label, value = '' }) => {
+      const aliases = /[↑←↓→]/.test(value) ? '方向键 上下左右 arrow keys' : ''
+      const movement = label === '大步移动' ? '快速移动图片 快移 10px fast move' : ''
+      const keys = normalizeKeys(value).split(/[\s+/]+/)
+      const haystack = normalizeKeys([section.type, translate(section.type), label, translate(label), value, aliases, movement].join(' '))
+      return words.every(word => /^[a-z0-9]$/.test(word) ? keys.includes(word) : haystack.includes(word))
+    }),
+  })).filter(section => section.children.length)
+}

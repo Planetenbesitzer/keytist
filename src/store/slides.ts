@@ -5,7 +5,8 @@ import { mergeLatexElement } from '@/utils/latex'
 import { normalizeImageShadow } from '@/utils/imageShadow'
 import { normalizeHtmlSlide } from '@/services/htmlDocument'
 import { applyAutoPageNumbers, getPageNumberText, inheritAutoPageNumbers, removeAutoPageNumbers, synchronizeAutoPageNumbers } from '@/utils/pageNumbers'
-import type { AutomaticPageNumberConfig, Slide, SlideTheme, PPTElement, PPTAnimation, PPTTextElement, SlideTemplate } from '@/types/slides'
+import { groupSlideAnimations } from '@/utils/slideAnimations'
+import type { AutomaticPageNumberConfig, Slide, SlideTheme, PPTElement, PPTTextElement, SlideTemplate } from '@/types/slides'
 
 interface RemovePropData {
   id: string
@@ -16,11 +17,6 @@ interface UpdateElementData {
   id: string | string[]
   props: Partial<PPTElement>
   slideId?: string
-}
-
-interface FormatedAnimation {
-  animations: PPTAnimation[]
-  autoNext: boolean
 }
 
 export interface SlidesState {
@@ -87,32 +83,7 @@ export const useSlidesStore = defineStore('slides', {
     // 将触发条件为“与上一动画同时”的项目向上合并到序列中的同一位置
     // 为触发条件为“上一动画之后”项目的上一项添加自动向下执行标记
     formatedAnimations(state) {
-      const currentSlide = state.slides[state.slideIndex]
-      if (!currentSlide?.animations) return []
-
-      const els = currentSlide.elements
-      const elIds = els.map(el => el.id)
-      const animations = currentSlide.animations.filter(animation => elIds.includes(animation.elId))
-
-      const formatedAnimations: FormatedAnimation[] = []
-      for (const animation of animations) {
-        if (animation.trigger === 'click' || !formatedAnimations.length) {
-          formatedAnimations.push({ animations: [animation], autoNext: false })
-        }
-        else if (animation.trigger === 'meantime') {
-          const last = formatedAnimations[formatedAnimations.length - 1]
-          last.animations = last.animations.filter(item => item.elId !== animation.elId)
-          last.animations.push(animation)
-          formatedAnimations[formatedAnimations.length - 1] = last
-        }
-        else if (animation.trigger === 'auto') {
-          const last = formatedAnimations[formatedAnimations.length - 1]
-          last.autoNext = true
-          formatedAnimations[formatedAnimations.length - 1] = last
-          formatedAnimations.push({ animations: [animation], autoNext: false })
-        }
-      }
-      return formatedAnimations
+      return groupSlideAnimations(state.slides[state.slideIndex])
     },
   },
 

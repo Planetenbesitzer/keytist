@@ -239,7 +239,11 @@ export const buildHtmlPdfSnapshotSource = (source: string, token: string): strin
   const parsed = new DOMParser().parseFromString(source, 'text/html')
   const script = parsed.createElement('script')
   const escapedToken = JSON.stringify(token).replace(/</g, '\\u003c').replace(/\u2028/g, '\\u2028').replace(/\u2029/g, '\\u2029')
-  script.textContent = `(()=>{const previous=window.htmlToImage;const module=undefined,exports=undefined,define=undefined;\n${htmlToImageLibrary}\nconst library=window.htmlToImage;if(previous===undefined)delete window.htmlToImage;else window.htmlToImage=previous;(${installSnapshotBridge.toString()})(${escapedToken},library,${createHtmlSnapshotAppearance.toString()},${embedHtmlSnapshotExtraFonts.toString()});})()`
+  // html-to-image waits for a repaint after decoding each canvas/video PNG.
+  // Chrome can suppress that callback indefinitely inside an offscreen iframe.
+  // Only the library needs this post-decode yield. Keep the page's own clock.
+  const renderer = `((requestAnimationFrame)=>{\n${htmlToImageLibrary}\n})(callback=>setTimeout(()=>callback(performance.now()),0));`
+  script.textContent = `(()=>{const previous=window.htmlToImage;const module=undefined,exports=undefined,define=undefined;\n${renderer}\nconst library=window.htmlToImage;if(previous===undefined)delete window.htmlToImage;else window.htmlToImage=previous;(${installSnapshotBridge.toString()})(${escapedToken},library,${createHtmlSnapshotAppearance.toString()},${embedHtmlSnapshotExtraFonts.toString()});})()`
     .replace(/<\/script/gi, '<\\/script')
   parsed.head.appendChild(script)
   return `<!DOCTYPE html>\n${parsed.documentElement.outerHTML}`

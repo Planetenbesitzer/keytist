@@ -270,7 +270,7 @@ export function readBody(req, maxBytes) {
   })
 }
 
-export function createLocalFilesHandler(store, getPort) {
+export function createLocalFilesHandler(store, getPort, pdfRenderer) {
   return async (req, res, url) => {
     if (!url.pathname.startsWith('/api/local/')) return false
     // A disconnected upload may emit another stream error after its promise
@@ -278,7 +278,12 @@ export function createLocalFilesHandler(store, getPort) {
     req.on('error', () => {})
     validateLocalRequest(req, getPort())
     if (url.pathname === '/api/local/config' && req.method === 'GET') {
-      sendJson(res, 200, { version: 1, outputDirectory: store.outputDirectory, token: store.token, pdfSupported: false })
+      sendJson(res, 200, { version: 1, outputDirectory: store.outputDirectory, token: store.token, pdfSupported: !!pdfRenderer?.supported })
+      return true
+    }
+    if (pdfRenderer && url.pathname === '/api/local/pdf' && req.method === 'POST') {
+      if (!store.authenticate(req.headers['x-slidestudio-token'])) throw new LocalFileError(403, '本地保存凭证已失效，请刷新后重试。', 'INVALID_TOKEN')
+      await pdfRenderer.handle(req, res)
       return true
     }
     if (url.pathname === '/api/local/files' && req.method === 'POST') {

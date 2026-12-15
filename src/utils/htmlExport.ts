@@ -5,6 +5,21 @@ import { packHtmlPresentation } from './htmlCompact'
 import { injectPortableFontStyles, PORTABLE_TEXT_SIZE_CSS, prepareHtmlExportFonts, type PreparedHtmlFonts } from './htmlFontCapture'
 import { replacePortableFontFamilies } from './portableFonts'
 import { assertPortableSvgImageFonts } from './svgFontPortability'
+import { groupSlideAnimations } from './slideAnimations'
+
+// Copy only the keyframes used by the timeline. Never interpolate an
+// imported effect name into a stylesheet.
+const animationCss = (effects: Set<string>) => {
+  if (!effects.size) return ''
+  const css: string[] = []
+  for (const sheet of Array.from(document.styleSheets)) {
+    if (sheet.href && new URL(sheet.href).origin !== location.origin) continue
+    for (const rule of Array.from(sheet.cssRules)) {
+      if (rule instanceof CSSKeyframesRule && effects.has(rule.name)) css.push(rule.cssText)
+    }
+  }
+  return css.join('\n')
+}
 
 export interface HtmlExportOptions {
   /** Include the native document for reopening and editing in Keytist. */
@@ -170,6 +185,14 @@ export const exportHtmlPresentation = async (input: LocalDocument, roots: HTMLEl
   }
   await document.fonts.ready
   const nativeMarkup: string[] = []
+  const effects = new Set<string>()
+  const builds = snapshot.slides.map(slide => {
+    // Preserve the existing static HTML navigation for non-timeline slides.
+    if (!slide.animations?.some(animation => animation.effect === 'wipeRight')) return
+    const groups = groupSlideAnimations(slide)
+    for (const group of groups) for (const item of group.animations) effects.add(item.effect)
+    return groups
+  })
   for (const [index, slide] of snapshot.slides.entries()) {
     const root = roots[index]
     if (!root.clientWidth || !root.clientHeight) throw new Error(`第 ${index + 1} 页尚未渲染，无法导出`)
@@ -185,6 +208,7 @@ export const exportHtmlPresentation = async (input: LocalDocument, roots: HTMLEl
         wrapper?.remove()
         continue
       }
+      if (builds[index] && wrapper) wrapper.setAttribute('data-build-id', element.id)
       if (element.link && wrapper) {
         if (element.link.type === 'slide') wrapper.setAttribute('data-slide-link', element.link.target)
         else if (/^https?:\/\//i.test(element.link.target)) wrapper.setAttribute('data-web-link', element.link.target)
@@ -215,13 +239,14 @@ export const exportHtmlPresentation = async (input: LocalDocument, roots: HTMLEl
     const scope = `第 ${index + 1} 页网页`
     return {
       id: slide.id,
+      builds: builds[index],
       source: slide.html ? injectPortableFontStyles(portableFonts.sourcesByScope[scope] || slide.html.source, portableFonts.cssByScope[scope] || '', portableFonts.familyAliasesByScope[scope]) : undefined,
       fontCss: slide.html ? portableFonts.cssByScope[scope] || '' : undefined,
       width: slide.html?.width, height: slide.html?.height,
       left: slide.html?.left, top: slide.html?.top, scale: slide.html?.scale, markup: nativeMarkup[index],
     }
   })
-  const nativeCss = `${portableFonts.css}\n${PORTABLE_TEXT_SIZE_CSS}\n${pseudoRules.join('\n')}`.replace(/</g, '\\3c ')
+  const nativeCss = `${portableFonts.css}\n${PORTABLE_TEXT_SIZE_CSS}\n${animationCss(effects)}\n${pseudoRules.join('\n')}`.replace(/</g, '\\3c ')
   const documentMetadata = options.editable ? `<script type="application/json" id="slide-studio-document">${safeJson(snapshot)}</script>` : ''
   const html = `<!DOCTYPE html><html lang="${language.value}"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="generator" content="Keytist"><title>${escapeHtml(snapshot.title)}</title><style>${htmlViewerStyle}\n${nativeCss}\n@page{size:${snapshot.width}px ${snapshot.height}px;margin:0}</style></head><body><main id="stage" aria-label="${escapeHtml(t('演示文稿'))}"></main><nav id="controls" aria-label="${escapeHtml(t('演示控制'))}"><button id="previous" aria-label="${escapeHtml(t('上一页'))}">←</button><output id="page-number"></output><button id="next" aria-label="${escapeHtml(t('下一页'))}">→</button><span class="spacer"></span><button id="fullscreen">${escapeHtml(t('全屏'))}</button><button id="print">${escapeHtml(t('打印'))}</button></nav>${documentMetadata}<script type="application/json" id="slide-studio-font-package">${safeJson({ version: 1, ...portableFonts.report })}</script><script type="application/json" id="slide-studio-viewer">${safeJson({ width: snapshot.width, height: snapshot.height, pages, fontCss: portableFonts.css, labels: { slide: t('幻灯片'), htmlSlide: t('HTML 幻灯片') } })}</script><script>${htmlViewerScript}</script></body></html>`
   return options.compact === false ? html : packHtmlPresentation(html, { editable: !!options.editable, title: snapshot.title, language: language.value })

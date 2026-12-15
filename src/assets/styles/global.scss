@@ -38,6 +38,16 @@ section {
   display: block;
 }
 
+// Keep overflowing strokes and arrowheads visible above and below the line.
+@keyframes wipeRight {
+  from { clip-path: inset(-100vmax calc(100% - var(--wipe-start, 0px)) -100vmax -100vmax); }
+  to { clip-path: inset(-100vmax calc(100% - var(--wipe-end, 100%)) -100vmax -100vmax); }
+}
+.animate__wipeRight {
+  animation-name: wipeRight;
+  animation-timing-function: linear;
+}
+
 html,
 body {
   width: 100%;

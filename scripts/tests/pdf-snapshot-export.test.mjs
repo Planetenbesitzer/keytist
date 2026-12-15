@@ -213,3 +213,29 @@ test('offscreen paint fallback and large HTML source viewports still produce a b
     f.stop()
   }
 })
+
+test('failure on an offscreen slide reports its original number and preserves a manually frozen preview', async () => {
+  let reject = false
+  const f = fixture({ capture: () => {
+    if (reject) throw new Error('Canvas timed out')
+    return { dataUrl: 'stub', width: 2000, height: 1125 }
+  } })
+  try {
+    f.state.previewIndex.value = 1
+    await nextTick()
+    await f.state.freezeCurrent()
+    const frame = f.state.currentFrames.value[0]
+    reject = true
+    await f.state.exportPdf()
+    assert.match(f.state.error.value, /第 1 页冻结失败.*Canvas timed out/)
+    assert.equal(f.state.currentFrames.value[0], frame)
+    assert.equal(f.downloads.length, 0)
+    reject = false
+    await f.state.exportPdf()
+    assert.equal(f.downloads.length, 1)
+    assert.equal(f.pdfs[0].frames[1], frame)
+  }
+  finally {
+    f.stop()
+  }
+})

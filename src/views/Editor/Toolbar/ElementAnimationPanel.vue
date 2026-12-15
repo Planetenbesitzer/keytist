@@ -1,6 +1,12 @@
 <template>
   <div class="element-animation-panel">
-    <div class="element-animation" v-if="handleElement">
+    <div v-if="multiple">
+      <Button class="element-animation-btn" @click="addTimeline">
+        <i-icon-park-outline:effects /> {{ t('从左到右逐步显示') }}
+      </Button>
+      <p class="wipe-hint">{{ t('同时播放的图文和箭头将从左到右依次显现。') }}</p>
+    </div>
+    <div class="element-animation" v-else-if="handleElement">
       <Popover
         trigger="click"
         v-model:value="animationPoolVisible"
@@ -66,14 +72,14 @@
         <div class="sequence-item" :class="[element.type, { 'active': handleElement?.id === element.elId }]" @click="selectElement(element.elId)">
           <div class="sequence-content">
             <div class="index">{{element.index}}</div>
-            <div class="text">「{{element.elType}}」{{element.animationEffect}}</div>
+            <div class="text">「{{t(element.elType)}}」{{t(element.animationEffect)}}</div>
             <div class="handler">
-              <i-icon-park-outline:play-one class="handler-btn" v-tooltip="t('预览')" @click.stop="runAnimation(element.elId, element.effect, element.duration)" />
+              <i-icon-park-outline:play-one class="handler-btn" v-tooltip="t('预览')" @click.stop="previewOne(element)" />
               <i-icon-park-outline:close-small class="handler-btn" v-tooltip="t('删除')" @click.stop="deleteAnimation(element.id)" />
             </div>
           </div>
 
-          <div class="configs" v-if="handleElementAnimation[0]?.elId === element.elId">
+          <div class="configs" v-if="!multiple && handleElementAnimation[0]?.elId === element.elId">
             <Divider :margin="16" />
 
             <div class="config-item">
@@ -119,11 +125,12 @@
 
 <script lang="ts" setup>
 import { t } from '@/i18n'
-import { computed, ref, watch } from 'vue'
+import { computed, ref, watch, onBeforeUnmount } from 'vue'
 import { nanoid } from 'nanoid'
 import { storeToRefs } from 'pinia'
 import { useMainStore, useSlidesStore } from '@/store'
 import type { AnimationTrigger, AnimationType, PPTAnimation } from '@/types/slides'
+import { startWipe, type PlaybackAnimation } from '@/utils/slideAnimations'
 import {
   ENTER_ANIMATIONS,
   EXIT_ANIMATIONS,
@@ -170,7 +177,8 @@ interface TabItem {
 const animationTypes: AnimationType[] = ['in', 'out', 'attention']
 
 const slidesStore = useSlidesStore()
-const { handleElement, handleElementId } = storeToRefs(useMainStore())
+const { handleElement, handleElementId, activeElementIdList, activeGroupElementId } = storeToRefs(useMainStore())
+const multiple = computed(() => activeElementIdList.value.length > 1 && !activeGroupElementId.value)
 const { currentSlide, formatedAnimations, currentSlideAnimations } = storeToRefs(slidesStore)
 
 const tabs: TabItem[] = [
@@ -241,40 +249,91 @@ const handleDragEnd = (eventData: { newIndex: number; oldIndex: number }) => {
   addHistorySnapshot()
 }
 
-// 执行动画预览
-const runAnimation = (elId: string, effect: string, duration: number) => {
-  const elRef = document.querySelector(`#editable-element-${elId} [class^=editable-element-]`)
-  if (elRef) {
-    const animationName = `${ANIMATION_CLASS_PREFIX}${effect}`
-    document.documentElement.style.setProperty('--animate-duration', `${duration}ms`)
-    elRef.classList.add(`${ANIMATION_CLASS_PREFIX}animated`, animationName)
+const previewTarget = (id: string) => document.getElementById('editable-element-' + id)?.firstElementChild as HTMLElement | null
+const previewCleanups = new Set<() => void>()
+let previewVersion = 0
+const stopPreview = () => {
+  previewVersion++
+  for (const cleanup of previewCleanups) cleanup()
+  previewCleanups.clear()
+  animateIn.value = false
+}
+onBeforeUnmount(stopPreview)
+watch(() => currentSlide.value?.id, stopPreview)
 
-    const handleAnimationEnd = () => {
-      document.documentElement.style.removeProperty('--animate-duration')
-      elRef.classList.remove(`${ANIMATION_CLASS_PREFIX}animated`, animationName)
-    }
-    elRef.addEventListener('animationend', handleAnimationEnd, { once: true })
+const runAnimation = async ({ elId, effect, duration, wipe }: Pick<PlaybackAnimation, 'elId' | 'effect' | 'duration' | 'wipe'>) => {
+  const target = previewTarget(elId)
+  if (!target) return
+  const name = ANIMATION_CLASS_PREFIX + effect
+  const animated = ANIMATION_CLASS_PREFIX + 'animated'
+  target.style.setProperty('--animate-duration', duration + 'ms')
+  const clearWipe = wipe && startWipe(target, wipe, duration)
+  target.classList.add(animated, name)
+  const cleanup = () => {
+    target.classList.remove(animated, name)
+    target.style.removeProperty('--animate-duration')
+    clearWipe?.()
   }
+  previewCleanups.add(cleanup)
+  const playing = target.getAnimations().find(item => item instanceof CSSAnimation && item.animationName === effect)
+  await playing?.finished.catch(() => {})
+  if (previewCleanups.delete(cleanup)) cleanup()
 }
 
-// 执行所有动画预览
-const runAllAnimation = async () => {
-  animateIn.value = !animateIn.value
-  for (let i = 0; i < animationSequence.value.length; i++) {
-    if (!animateIn.value) break
-    const item = animationSequence.value[i]
-    if (item.index !== 1 && item.trigger !== 'meantime') await new Promise(resolve => setTimeout(resolve, item.duration + 100))
-    runAnimation(item.elId, item.effect, item.duration)
-    if (i >= animationSequence.value.length - 1) animateIn.value = false
+const previewOne = (item: PPTAnimation) => {
+  stopPreview()
+  const group = formatedAnimations.value.find(group => group.animations.some(animation => animation.id === item.id))
+  if (group && item.effect === 'wipeRight') {
+    for (const animation of group.animations) if (animation.wipe) runAnimation(animation)
   }
+  else runAnimation(item)
+}
+
+const runAllAnimation = async () => {
+  if (animateIn.value) return stopPreview()
+  stopPreview()
+  const version = previewVersion
+  animateIn.value = true
+  const seen = new Set<string>()
+  for (const item of animationSequence.value) {
+    const target = previewTarget(item.elId)
+    if (!target || seen.has(item.elId)) continue
+    seen.add(item.elId)
+    const visibility = target.style.visibility
+    previewCleanups.add(() => target.style.visibility = visibility)
+    if (item.type === 'in') target.style.visibility = 'hidden'
+  }
+  for (const group of formatedAnimations.value) {
+    await Promise.all(group.animations.map(async item => {
+      const target = previewTarget(item.elId)
+      if (!target) return
+      target.style.visibility = 'visible'
+      await runAnimation(item)
+      if (version === previewVersion && item.type === 'out') target.style.visibility = 'hidden'
+    }))
+    if (version !== previewVersion) return
+  }
+  stopPreview()
+}
+
+const addTimeline = () => {
+  const items = activeElementIdList.value.map((elId, index): PPTAnimation => ({
+    id: nanoid(10), elId, type: 'in', effect: 'wipeRight',
+    duration: ANIMATION_DEFAULT_DURATION, trigger: index ? 'meantime' : 'click',
+  }))
+  slidesStore.updateSlide({ animations: [...currentSlideAnimations.value, ...items] })
+  addHistorySnapshot()
+  previewOne(items[0])
 }
 
 // 修改元素动画持续时间
 const updateElementAnimationDuration = (id: string, duration: number) => {
   if (duration < 100 || duration > 5000) return
 
+  const group = formatedAnimations.value.find(group => group.animations.some(item => item.id === id && item.wipe))
+  const linked = new Set(group?.animations.filter(item => item.wipe).map(item => item.id))
   const animations = currentSlideAnimations.value.map(item => {
-    if (item.id === id) return { ...item, duration }
+    if (item.id === id || linked.has(item.id)) return { ...item, duration }
     return item
   })
   slidesStore.updateSlide({ animations })
@@ -301,12 +360,8 @@ const updateElementAnimation = (type: AnimationType, effect: string) => {
   animationPoolVisible.value = false
   addHistorySnapshot()
 
-  const animationItem = currentSlideAnimations.value.find(item => item.elId === handleElementId.value)
-  const duration = animationItem?.duration || ANIMATION_DEFAULT_DURATION
-
-  setTimeout(() => {
-    runAnimation(handleElementId.value, effect, duration)
-  }, 0)
+  const animationItem = animations.find(item => item.id === handleAnimationId.value)
+  if (animationItem) previewOne(animationItem)
 }
 
 const handleAnimationId = ref('')
@@ -330,9 +385,7 @@ const addAnimation = (type: AnimationType, effect: string) => {
   animationPoolVisible.value = false
   addHistorySnapshot()
 
-  setTimeout(() => {
-    runAnimation(handleElementId.value, effect, ANIMATION_DEFAULT_DURATION)
-  }, 0)
+  previewOne(animations[animations.length - 1])
 }
 
 // 动画选择面板打开600ms后再移除遮罩层，否则打开面板后迅速滑入鼠标预览会导致抖动
@@ -374,6 +427,12 @@ $attentionColor: #e8b76a;
 }
 .element-animation-btn {
   width: 100%;
+}
+.wipe-hint {
+  color: #64666c;
+  font-size: 12px;
+  margin-top: 8px;
+  line-height: 1.5;
 }
 .config-item {
   display: flex;

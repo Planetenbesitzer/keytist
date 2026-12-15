@@ -32,6 +32,7 @@
     <p class="hint">{{ t('未冻结的其他页面使用初始状态；同一页的多帧按加入顺序导出。') }} {{ t('PDF 是静态高清画面，不含交互，文字不能单独选取。') }}</p>
     <div class="actions">
       <span role="status">{{ busy ? progress : t('共 {0} 幅画面 · {1} 页 PDF', { 0: frameCount, 1: Math.ceil(frameCount / count) }) }}</span>
+      <Button v-if="!deck.slides.some(slide => slide.html)" :disabled="busy || Object.values(frames).some(items => items.length)" @click="emit('standard')">{{ t('标准 PDF') }}</Button>
       <Button type="primary" :disabled="busy || !frameCount" data-testid="download-snapshot-pdf" @click="exportPdf">{{ exporting ? t('正在生成 PDF…') : t('下载 PDF') }}</Button>
       <Button @click="emit('close')">{{ t('关闭') }}</Button>
     </div>
@@ -62,7 +63,7 @@ import ThumbnailSlide from '@/views/components/ThumbnailSlide/index.vue'
 
 interface FrozenFrame { id: string; dataUrl: string; thumbnail: string; width: number; height: number }
 const MAX_FRAME_DATA = 128 * 1024 * 1024
-const emit = defineEmits<{ (event: 'close'): void }>()
+const emit = defineEmits<{ (event: 'close' | 'standard'): void }>()
 const deck = getLocalDocument()
 const epoch = getSnapshotHistoryEpoch()
 const previewIndex = ref(Math.max(0, Math.min(deck.slides.length - 1, useSlidesStore().slideIndex)))
@@ -218,6 +219,17 @@ const rasterize = async (slide: Slide, usePreview: boolean): Promise<FrozenFrame
     rasterSlide.value = undefined
   }
 }
+const captureFrame = async (slide: Slide, usePreview: boolean) => {
+  try {
+    return await rasterize(slide, usePreview)
+  }
+  catch (reason) {
+    checkCurrent()
+    const page = deck.slides.indexOf(slide) + 1
+    const error = reason instanceof Error ? t(reason.message) : t('冻结画面失败，请重试。')
+    throw new Error(t('第 {page} 页冻结失败，{error}', { page, error }))
+  }
+}
 const freezeCurrent = async () => {
   if (busy.value) return
   error.value = ''; freezing.value = true; progress.value = t('正在冻结当前画面…')
@@ -225,7 +237,7 @@ const freezeCurrent = async () => {
     const saved = Object.values(frames.value).flat()
     if (saved.length >= SNAPSHOT_PDF_MAX_FRAMES) throw new Error(t('每次最多保留 300 帧，请分批导出。'))
     const slide = previewSlide.value
-    const frame = await rasterize(slide, true)
+    const frame = await captureFrame(slide, true)
     if (saved.reduce((sum, item) => sum + item.dataUrl.length, frame.dataUrl.length) > MAX_FRAME_DATA) throw new Error(t('冻结画面占用较大，请先导出一批或降低清晰度。'))
     frames.value = { ...frames.value, [slide.id]: [...framesFor(slide.id), frame] }
   }
@@ -252,7 +264,7 @@ const exportPdf = async () => {
       checkCurrent()
       progress.value = t('正在准备画面 {0}/{1}…', { 0: index + 1, 1: selected.length })
       const saved = framesFor(slide.id)
-      const captured = saved.length ? saved : [await rasterize(slide, slide.id === previewSlide.value.id)]
+      const captured = saved.length ? saved : [await captureFrame(slide, slide.id === previewSlide.value.id)]
       bytes += captured.reduce((sum, frame) => sum + frame.dataUrl.length, 0)
       if (bytes > MAX_FRAME_DATA) throw new Error(t('冻结画面占用较大，请先导出一批或降低清晰度。'))
       pages.push(...captured)

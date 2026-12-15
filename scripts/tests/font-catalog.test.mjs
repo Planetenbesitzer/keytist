@@ -316,7 +316,7 @@ async function isolatedServer(t, catalogBlocked = false) {
   const f = await fixture(t)
   const scripts = path.join(f.directory, 'scripts')
   await fs.mkdir(scripts)
-  for (const name of ['serve.mjs', 'local-files.mjs', 'font-catalog.mjs']) await fs.copyFile(new URL(`../${name}`, import.meta.url), path.join(scripts, name))
+  for (const name of ['serve.mjs', 'pdf-renderer.mjs', 'local-files.mjs', 'font-catalog.mjs']) await fs.copyFile(new URL(`../${name}`, import.meta.url), path.join(scripts, name))
   await fs.writeFile(path.join(f.dist, 'index.html'), '<!doctype html><title>Isolated font catalog test</title>')
   if (catalogBlocked) await fs.writeFile(path.join(f.dist, 'local-fonts'), 'Keep this unrelated file')
   const child = spawn(process.execPath, [path.join(scripts, 'serve.mjs')], {
