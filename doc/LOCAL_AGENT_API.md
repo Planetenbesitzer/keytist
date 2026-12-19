@@ -45,6 +45,40 @@ replacing the current document. It rejects invalid dimensions, missing theme
 fields, duplicate slide or element IDs, invalid geometry, and invalid embedded
 font data. Failed validation leaves the current document intact.
 
+### Resuming an editing session
+
+For an edit to the same presentation, keep existing slide and element IDs.
+The editor first resolves a page by ID. If it disappears, it checks for a
+unique content match, a surviving neighbor and finally a valid nearby index.
+A new, unrelated deck starts on the cover. Position records stay in this
+browser profile and origin. They never become part of JSON or an export.
+
+```js
+const revised = studio.getDocument()
+revised.slides.reverse()
+await studio.loadDocument(revised, { preserveView: true })
+studio.selectSlide(0) // Inspect without moving the user's saved position.
+studio.selectSlide(revised.slides[1].id, { remember: true }) // Deliberate handoff.
+```
+
+Without options, `loadDocument` resumes a matching title and substantially
+overlapping slide IDs when restoration is enabled. Pass `{ preserveView: false }`
+for a new deck, or `{ slide: idOrZeroBasedIndex }` for an explicit target.
+As before, whole-document loads reset history and clear file bindings. A view
+match never conveys write access. Prefer `updateElement` for small changes.
+Only use `remember: true` when the user wants to move their editing position.
+
+On startup and on returning to the editor, Keytist checks the bound JSON where
+read access permits. It can adopt a changed, related file when the local draft
+is clean. `getStatus().dirty` tracks content changes relative to the opened or
+saved file. `pending` refers to browser storage. If `conflict` is present,
+leave the choice of version to the user. The conflict dialog can save one
+detached recovery copy in IndexedDB before loading the disk version. Download
+it from More before replacing that backup. If `reconnect` is true, reconnect
+or open the original JSON again. A plain file-input selection cannot be
+reread automatically. Without native handles, same-name files with identical
+slide IDs cannot always be distinguished.
+
 For a small edit, preserve the existing undo history:
 
 ```js

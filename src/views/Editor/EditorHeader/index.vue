@@ -33,6 +33,14 @@
             <PopoverMenuItem v-if="currentSlide?.html" @click="openHtml('edit')">{{ t("编辑本页 HTML…") }}</PopoverMenuItem>
             <PopoverMenuItem @click="pageNumbersVisible = true">{{ t("自动页码…") }}</PopoverMenuItem>
             <Divider :margin="6" />
+            <PopoverMenuItem v-if="state.conflict" @click="state.conflictVisible = true">{{ t("查看版本冲突") }}</PopoverMenuItem>
+            <PopoverMenuItem v-if="state.hasBackup" @click="downloadDraftBackup()">{{ t("下载上次冲突的草稿") }}</PopoverMenuItem>
+            <PopoverMenuItem v-if="state.lastEditedId" @click="returnToLastEdit()">{{ t("返回上次修改的位置") }}</PopoverMenuItem>
+            <PopoverMenuItem @click="toggleRestoreView()">
+              <span role="menuitemcheckbox" :aria-checked="state.restoreView">{{ t("打开文稿时恢复上次编辑位置") }}</span>
+              <span v-if="state.restoreView" class="menu-shortcut">✓</span>
+            </PopoverMenuItem>
+            <Divider :margin="6" />
             <PopoverMenuItem @click="downloadDocument()">{{ t("下载文稿 JSON") }}</PopoverMenuItem>
             <Divider :margin="6" />
             <PopoverMenuItem @click="mainStore.setDialogForExport('image')">{{ t("导出图片") }}</PopoverMenuItem>
@@ -65,7 +73,7 @@ import { storeToRefs } from 'pinia'
 import { useMainStore, useSlidesStore } from '@/store'
 import useScreening from '@/hooks/useScreening'
 import useImport from '@/hooks/useImport'
-import { downloadLocalDocument } from '@/services/localDocument'
+import { downloadLocalDocument, downloadDraftBackup, returnToLastEdit, toggleRestoreView, localDocumentState as state } from '@/services/localDocument'
 import message from '@/utils/message'
 import LocalDocumentControls from '@/components/LocalDocumentControls.vue'
 import HtmlDocumentDialog from '../HtmlDocumentDialog.vue'
@@ -148,8 +156,8 @@ const finishTitle = () => {
 .html-button { display:flex; align-items:center; gap:5px; height:29px; padding:0 9px; border:1px solid transparent; border-radius:6px; background:transparent; color:#41444a; font:inherit; font-size:11px; cursor:pointer; &:hover {background:#e2e3e6;} &.publish {color:#007aff; background:#eaf2ff;} }
 .html-glyph {font:600 12px Menlo,monospace;}
 .present-button { display:flex; align-items:center; gap:6px; background:#007aff; border:0; color:#fff; height:30px; padding:0 13px; border-radius:7px; font-family:inherit; font-size:12px; font-weight:500; cursor:pointer; box-shadow:0 1px 2px #0000000d; &:hover {background:#006ce4;} }
-.document-menu { min-width:210px; padding:4px; font-size:13px; }
-.menu-shortcut { margin-left:auto; color:#999; }
+.document-menu { max-height: calc(100vh - 88px); overflow-y: auto; min-width:210px; padding:4px; font-size:13px; }
+.menu-shortcut { padding-left:12px; margin-left:auto; color:#999; }
 .about-studio { padding:28px; text-align:center; h2 {font-size:24px;font-weight:600;margin:16px 0 10px;} p {font-size:14px;color:#6e6e73;line-height:1.7;} .about-detail {font-size:12px;margin:18px 0 12px;} a {font-size:12px;} }
 .about-icon { width:60px;height:60px;border-radius:15px;background:#007aff;display:grid;place-items:center;color:white;font-size:38px;margin:auto; }
 @media(max-width:1050px){.document-caption {display:none;} .document-title{max-width:180px;} .studio-header{padding:0 12px;} .document-actions{gap:7px;} }

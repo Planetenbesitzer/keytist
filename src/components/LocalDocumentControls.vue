@@ -1,6 +1,8 @@
 <template>
   <div class="local-document-controls">
-    <span class="save-status" :class="{ error: !!state.error, saving: state.pending || state.saving }" :title="t(statusTitle)" role="status">
+    <button v-if="state.conflict" class="document-button attention" @click="state.conflictVisible = true">{{ t("查看版本冲突") }}</button>
+    <button v-else-if="state.reconnect" class="document-button attention" :title="t('未能读取磁盘文件，当前草稿已保留。')" @click="reconnectLocalDocument().catch(showError)">{{ t("重新连接文件") }}</button>
+    <span v-else class="save-status" :class="{ error: !!state.error, saving: state.pending || state.saving }" :title="t(statusTitle)" role="status">
       <span class="status-dot"></span>{{ t(statusText) }}
     </span>
     <button type="button" class="document-button" :title="t('打开本地 JSON 文稿（⌘O / Ctrl+O）')" @click="open()">
@@ -20,12 +22,12 @@ import { t } from '@/i18n'
 import { computed, onMounted, onUnmounted, ref } from 'vue'
 import {
   localDocumentState as state, openLocalDocumentPicker, openLocalDocumentFile,
-  saveLocalDocumentFile, supportsLocalFilePicker,
+  saveLocalDocumentFile, supportsLocalFilePicker, reconnectLocalDocument,
 } from '@/services/localDocument'
 import message from '@/utils/message'
 
 const fileInput = ref<HTMLInputElement>()
-const statusText = computed(() => state.error ? '保存异常' : (state.pending || state.saving) ? '正在保存…' : '已存于此设备')
+const statusText = computed(() => state.error ? '保存异常' : (state.pending || state.saving) ? '正在保存…' : state.dirty && state.fileName ? '草稿已保存' : '已存于此设备')
 const saveTitle = computed(() => state.needsSaveTarget ? t('重新选择保存位置：{0}（⌘S / Ctrl+S）', { 0: state.fileName }) : state.nativeFileBound ? t('保存原文件：{0}（⌘S / Ctrl+S）', { 0: state.fileName }) : t('保存到{0}（⌘S / Ctrl+S）', { 0: state.filePath || state.outputDirectory || t('本地 JSON 文件') }))
 const statusTitle = computed(() => {
   if (state.error) return state.error
@@ -96,6 +98,7 @@ onUnmounted(() => {
   &:focus-visible { outline: 2px solid #007aff; outline-offset: 1px; }
   svg { width: 15px; height: 15px; }
 }
+.document-button.attention { color: #9d480a; background: #fff1da; }
 .save-status { display: flex; align-items: center; gap: 5px; margin-right: 8px; font-size: 10px; color: #7b7e85; white-space: nowrap; }
 .status-dot { width: 5px; height: 5px; border-radius: 50%; background: #69a582; }
 .saving .status-dot { background: #b09b65; }

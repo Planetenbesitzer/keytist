@@ -31,6 +31,11 @@ const nativeMedia = {}
 new Function('require', 'exports', ts.transpileModule(nativeMediaSource, {
   compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.CommonJS },
 }).outputText)(id => ({ './nativeAudio': nativeAudio, './nativeVideo': nativeVideo }[id]), nativeMedia)
+const positions = {}
+new Function('exports', ts.transpileModule(await readFile(new URL('../../src/services/documentPositions.ts', import.meta.url), 'utf8'), {
+  compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.CommonJS },
+}).outputText)(positions)
+let nextId = 0
 const clone = value => JSON.parse(JSON.stringify(value))
 const theme = { themeColors: ['#123456'], backgroundColor: '#fff', fontColor: '#000', fontName: 'Arial', outline: {}, shadow: {} }
 const documentFor = (title = 'tevworkshop_v2', slideId = title) => ({
@@ -87,7 +92,7 @@ const handleFor = (name, document, { permission = 'granted', onWritable } = {}) 
   }
   return handle
 }
-const storageFor = record => ({ record, puts: [], rejectHandles: false, failWith: undefined })
+const storageFor = record => ({ record, other: new Map(), positions: new Map(), puts: [], rejectHandles: false, failWith: undefined })
 const createHarness = async ({ storage = storageFor(), native = true, serverUnavailable = false } = {}) => {
   const subscribers = new Set()
   let fonts = []
@@ -105,20 +110,40 @@ const createHarness = async ({ storage = storageFor(), native = true, serverUnav
     $subscribe(callback) {
       subscribers.add(callback)
     },
+    updateSlideIndex(index) {
+      this.slideIndex = index
+      for (const subscriber of subscribers) subscriber({ type: 'direct' })
+    },
     setTitle(value) {
       this.title = value; for (const subscriber of subscribers) subscriber()
     },
   }
   class MemoryDatabase {
     documents = {
-      get: () => Promise.resolve(storage.record),
+      get: key => Promise.resolve(key === 'current' ? storage.record : storage.other.get(key)),
+      where: () => ({ equals: key => ({ count: () => Promise.resolve(Number(storage.other.has(key))) }) }),
+      delete: key => Promise.resolve(storage.other.delete(key)),
       put: record => {
         storage.puts.push(record)
         if (storage.failWith) throw storage.failWith
         if (storage.rejectHandles && record.fileHandle) throw new DOMException('Handle cannot be cloned', 'DataCloneError')
-        storage.record = { ...record, document: clone(record.document) }
+        if (record.id === 'current') storage.record = { ...record, document: clone(record.document) }
+        else storage.other.set(record.id, record)
         return Promise.resolve()
       },
+    }
+    positions = {
+      orderBy: () => ({ reverse: () => ({ toArray: () => Promise.resolve([...storage.positions.values()].reverse()) }) }),
+      get: key => Promise.resolve(storage.positions.get(key)),
+      delete: key => Promise.resolve(storage.positions.delete(key)),
+      put: entry => Promise.resolve(storage.positions.set(entry.key, entry)),
+    }
+    heads = {
+      get: () => Promise.resolve(storage.head),
+      put: value => Promise.resolve(storage.head = value),
+    }
+    transaction(...args) {
+      return args.at(-1)()
     }
     version() {
       return { stores() {} }
@@ -141,7 +166,7 @@ const createHarness = async ({ storage = storageFor(), native = true, serverUnav
   const dependencies = {
     dexie: { default: MemoryDatabase },
     vue: { reactive: value => value },
-    nanoid: { nanoid: () => 'new-id' },
+    nanoid: { nanoid: () => 'id-' + ++nextId },
     'file-saver': { saveAs: (blob, name) => calls.downloads.push({ blob, name }) },
     '@/store': {
       useSlidesStore: () => store,
@@ -167,6 +192,7 @@ const createHarness = async ({ storage = storageFor(), native = true, serverUnav
     '@/utils/nativeAudio': nativeAudio,
     '@/utils/nativeVideo': nativeVideo,
     '@/utils/nativeMedia': nativeMedia,
+    '@/services/documentPositions': positions,
   }
   const exports = {}
   new Function('require', 'exports', 'window', 'document', compiled)(id => {
@@ -980,4 +1006,203 @@ test('valid legacy shapes, charts and merged-table data keep their fields and me
   finally {
     await h.close()
   }
+})
+
+const deck = (count = 12) => ({
+  ...documentFor('Deck'),
+  slides: Array.from({ length: count }, (_, i) => ({
+    id: 's' + i, elements: [{ id: 'e' + i, type: 'text', left: 4, top: 6, width: 130, height: 26, rotate: 0, content: '<p>Topic ' + i + '</p>' }],
+  })),
+})
+
+test('a clean restart adopts an external insertion, resolves slide ID and advances the save baseline', async () => {
+  const storage = storageFor(), first = await createHarness({ storage })
+  const doc = deck(), handle = handleFor('Deck.json', doc)
+  await first.api.openLocalDocumentFile(handle.getFile(), handle)
+  first.store.updateSlideIndex(7)
+  await first.close()
+  doc.slides.unshift({ id: 'before', elements: [] })
+  handle.externalWrite(doc)
+  const next = await createHarness({ storage })
+  assert.equal(next.store.slideIndex, 8)
+  assert.equal(next.store.currentSlide.id, 's7')
+  assert.equal(next.api.localDocumentState.dirty, false)
+  assert.equal(handle.writes.length, 0)
+  await next.api.saveLocalDocumentFile()
+  assert.deepEqual(handle.writes[0], doc)
+  await next.close()
+})
+
+test('dirty external conflict, cancel, retry, detached draft backup and fresh save preserve both versions', async () => {
+  const h = await createHarness()
+  const doc = deck(), handle = handleFor('Deck.json', doc)
+  await h.api.openLocalDocumentFile(handle.getFile(), handle)
+  h.store.setTitle('unsaved')
+  await h.api.flushLocalDocument()
+  doc.slides.splice(3, 1)
+  doc.slides[1].elements[0].content = 'changed'
+  handle.externalWrite(doc)
+  await h.api.refreshLocalDocument()
+  assert.equal(h.store.title, 'unsaved')
+  assert.deepEqual(h.api.localDocumentState.conflict.changes, { added: [], removed: [4], changed: [2], reordered: false })
+  h.api.keepDraft()
+  await assert.rejects(h.api.saveLocalDocumentFile(), /文件已在外部修改/)
+  assert.equal(handle.writes.length, 0)
+  h.storage.failWith = new Error('quota')
+  await assert.rejects(h.api.loadDiskWithBackup(), /quota/)
+  assert.equal(h.store.title, 'unsaved')
+  h.storage.failWith = undefined
+  await h.api.loadDiskWithBackup()
+  assert.deepEqual(h.api.getLocalDocument(), doc)
+  assert.equal(h.storage.other.get('backup').document.title, 'unsaved')
+  assert.equal(h.storage.other.get('backup').fileHandle, undefined)
+  assert.equal(h.api.localDocumentState.conflict, null)
+  assert.equal(handle.writes.length, 0)
+  await h.api.saveLocalDocumentFile()
+  await h.close()
+})
+
+test('a denied or malformed external file never replaces the valid draft or authorizes a save', async () => {
+  const h = await createHarness(), handle = handleFor('Deck.json', deck())
+  await h.api.openLocalDocumentFile(handle.getFile(), handle)
+  const original = h.storage.record.nativeFileRevision
+  handle.queryPermission = () => Promise.resolve('prompt')
+  await h.api.refreshLocalDocument()
+  assert.equal(h.api.localDocumentState.reconnect, true)
+  assert.equal(handle.permissions.length, 0)
+  handle.queryPermission = () => Promise.resolve('granted')
+  handle.externalWrite('{')
+  await h.api.refreshLocalDocument()
+  assert.equal(h.api.localDocumentState.reconnect, true)
+  assert.deepEqual(h.api.getLocalDocument(), deck())
+  assert.equal(h.storage.record.nativeFileRevision, original)
+  await assert.rejects(h.api.saveLocalDocumentFile(), /文件已在外部修改/)
+  await h.close()
+})
+
+test('per-file memory distinguishes identical same-name native copies and remembers unsaved edits', async () => {
+  const h = await createHarness()
+  const a = handleFor('same.json', deck()), b = handleFor('same.json', deck())
+  const open = handle => h.api.openLocalDocumentFile(handle.getFile(), handle)
+  await open(a)
+  h.store.updateSlideIndex(5)
+  h.store.setTitle('work in progress')
+  await open(b)
+  assert.equal(h.store.slideIndex, 0)
+  h.store.updateSlideIndex(7)
+  await open(a)
+  assert.equal(h.store.slideIndex, 5)
+  assert.equal(h.store.title, 'work in progress')
+  await open(b)
+  assert.equal(h.store.slideIndex, 7)
+  assert.equal(h.store.title, 'same')
+  await h.close()
+})
+
+test('a stale tab cannot replace a later committed browser draft or its position', async () => {
+  const storage = storageFor(), a = await createHarness({ storage })
+  await a.api.loadLocalDocument(deck())
+  const b = await createHarness({ storage })
+  b.store.updateSlideIndex(6)
+  b.store.setTitle('latest')
+  await b.api.flushLocalDocument()
+  a.store.setTitle('old window')
+  await assert.rejects(a.api.flushLocalDocument(), /另一个窗口/)
+  assert.equal(storage.record.document.title, 'latest')
+  assert.equal(storage.positions.get(storage.record.positionKey).position.page.id, 's6')
+  await b.close()
+})
+
+test('presentation and API inspection do not change the human position, explicit targets win', async () => {
+  const h = await createHarness()
+  await h.api.loadLocalDocument(deck())
+  h.store.updateSlideIndex(6)
+  h.api.beginPresentation()
+  h.store.updateSlideIndex(0)
+  h.store.updateSlideIndex(2)
+  h.api.finishPresentation()
+  assert.equal(h.store.slideIndex, 6)
+  h.window.keynoteLocal.selectSlide(1)
+  await h.api.flushLocalDocument()
+  assert.equal(h.storage.record.slideIndex, 6)
+  const more = deck()
+  more.slides.reverse()
+  await h.api.loadLocalDocument(more, { preserveView: true })
+  assert.equal(h.store.currentSlide.id, 's6')
+  await h.api.loadLocalDocument(more, { slide: 's9' })
+  assert.equal(h.store.currentSlide.id, 's9')
+  await assert.rejects(h.api.loadLocalDocument(more, { slide: 100 }), /幻灯片不存在/)
+  assert.equal(h.store.currentSlide.id, 's9')
+  await h.close()
+})
+
+test('unique content can restore regenerated IDs, ambiguous duplicates defer to neighbors and remove stale selection', () => {
+  const { slides } = deck()
+  slides[5].elements[0].content = '<b>Evidence for the second mechanism</b>'
+  const view = { order: slides.map(s => s.id), page: positions.anchorAt(slides, 5), selected: ['e5'], viewport: { x: .7, y: .6, zoom: 150 } }
+  const different = clone(slides)
+  different[5].id = 'replacement'
+  different.reverse()
+  const exact = positions.restorePosition(view, different)
+  assert.equal(exact.page.id, 'replacement')
+  assert.deepEqual(exact.selected, ['e5'])
+  assert.deepEqual(exact.viewport, view.viewport)
+  different.push({ ...different[6], id: 'duplicate' })
+  const near = positions.restorePosition(view, different)
+  assert.equal(near.page.id, 's6')
+  assert.deepEqual(near.selected, [])
+  assert.equal(near.viewport, undefined)
+  assert.equal(positions.restorePosition(view, slides.slice(0, 3)).page.index, 2)
+  assert.equal(positions.restorePosition(view, [{ id: 'unrelated', elements: [] }]).page.index, 0)
+  assert.ok(!JSON.stringify(view).includes('mechanism'))
+})
+
+test('a user-picked fallback File can resolve a conflict without acquiring a write binding', async () => {
+  const h = await createHarness({ native: false })
+  const doc = deck()
+  const open = () => h.api.openLocalDocumentFile(new File([JSON.stringify(doc)], 'Deck.json'))
+  await open()
+  h.store.updateSlideIndex(4)
+  h.store.setTitle('keep this draft')
+  doc.slides.unshift({ id: 'insert', elements: [] })
+  await open()
+  assert.equal(h.api.localDocumentState.conflictVisible, true)
+  await h.api.loadDiskWithBackup()
+  assert.equal(h.storage.other.get('backup').document.title, 'keep this draft')
+  assert.equal(h.store.currentSlide.id, 's4')
+  assert.equal(h.store.slideIndex, 5)
+  assert.equal(h.api.localDocumentState.nativeFileBound, false)
+  assert.equal(h.calls.server.length, 0)
+  await h.close()
+})
+
+test('derived text height and auto layout are not author edits, text and fixed geometry remain significant', () => {
+  const { slides } = deck()
+  const measured = clone(slides)
+  measured[1].elements[0].height += 20
+  assert.deepEqual(positions.comparePages(slides, measured).changed, [])
+  measured[2].elements[0].content = 'different'
+  measured[3].elements[0].fixedHeight = true
+  assert.deepEqual(positions.comparePages(slides, measured).changed, [3, 4])
+})
+
+test('a new external edit during conflict review requires rechecking the version', async () => {
+  const h = await createHarness()
+  const doc = deck(), handle = handleFor('Deck.json', doc)
+  await h.api.openLocalDocumentFile(handle.getFile(), handle)
+  h.store.setTitle('unsaved')
+  await h.api.flushLocalDocument()
+  doc.slides.pop()
+  handle.externalWrite(doc)
+  await h.api.refreshLocalDocument()
+  doc.slides.pop()
+  handle.externalWrite(doc)
+  await h.api.loadDiskWithBackup()
+  assert.equal(h.api.localDocumentState.conflict.diskCount, 10)
+  assert.equal(h.store.title, 'unsaved')
+  assert.equal(handle.writes.length, 0)
+  await h.api.loadDiskWithBackup()
+  assert.equal(h.store.slides.length, 10)
+  assert.equal(h.storage.other.get('backup').document.title, 'unsaved')
+  await h.close()
 })

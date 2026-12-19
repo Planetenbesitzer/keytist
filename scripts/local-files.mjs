@@ -126,23 +126,26 @@ export async function createLocalFileStore(options = {}) {
       release(); if (locks.get(name) === current) locks.delete(name)
     }
   }
-  const currentFile = async filename => {
+  const currentFile = async (filename, readContent = false) => {
     let handle
     try {
-      handle = await fs.open(filename, constants.O_RDONLY | constants.O_NOFOLLOW)
+      handle = await fs.open(filename, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK)
       const before = await handle.stat({ bigint: true })
-      if (!before.isFile() || before.size > BigInt(maxBytes)) throw conflict()
+      if (!before.isFile() || before.size > BigInt(maxBytes) || (readContent && before.nlink !== 1n)) throw conflict()
+      const bytes = readContent ? Buffer.alloc(Number(before.size)) : undefined
       const hash = crypto.createHash('sha256')
       const chunk = Buffer.alloc(256 * 1024)
       let position = 0
       for (;;) {
         const { bytesRead } = await handle.read(chunk, 0, chunk.length, position)
         if (!bytesRead) break
+        if (position + bytesRead > Number(before.size)) throw conflict()
+        if (bytes) chunk.copy(bytes, position, 0, bytesRead)
         hash.update(chunk.subarray(0, bytesRead)); position += bytesRead
       }
       const after = await handle.stat({ bigint: true })
-      if (!sameFile(before, after)) throw conflict()
-      return { stat: after, revision: hash.digest('hex') }
+      if (!sameFile(before, after) || position !== Number(after.size)) throw conflict()
+      return { stat: after, bytes, revision: hash.digest('hex') }
     }
     catch (error) {
       if (['ENOENT', 'ELOOP', 'EISDIR'].includes(error.code)) throw conflict()
@@ -151,6 +154,24 @@ export async function createLocalFileStore(options = {}) {
     finally {
       if (handle) await handle.close()
     }
+  }
+  // Only a previously issued binding can read a JSON. Never accept a path.
+  const read = (name, key, revision) => {
+    validateFileName(name)
+    if (path.extname(name).toLowerCase() !== '.json' || !equalSecret(key, fileKey(name))) throw conflict()
+    return withFileLock(name, async () => {
+      await assertDirectory()
+      const destination = path.join(outputDirectory, name)
+      // A focus check normally sees unchanged bytes. Hash as a stream first
+      // so an unchanged media-heavy deck does not allocate a second copy.
+      const checked = await currentFile(destination)
+      if (checked.stat.nlink !== 1n) throw conflict()
+      const file = checked.revision === revision ? checked : await currentFile(destination, true)
+      await assertDirectory()
+      const latest = await fs.lstat(destination, { bigint: true }).catch(() => null)
+      if (!latest || latest.isSymbolicLink() || !sameFile(file.stat, latest)) throw conflict()
+      return { bytes: revision === file.revision ? undefined : file.bytes, revision: file.revision, modified: Number(file.stat.mtimeMs) }
+    })
   }
   const save = (name, body, binding = {}) => {
     validateFileName(name)
@@ -227,7 +248,7 @@ export async function createLocalFileStore(options = {}) {
       }
     })
   }
-  return { outputDirectory, token, maxBytes, save, authenticate: value => equalSecret(value, token) }
+  return { outputDirectory, token, maxBytes, save, read, authenticate: value => equalSecret(value, token) }
 }
 
 export function validateLocalRequest(req, port) {
@@ -284,6 +305,17 @@ export function createLocalFilesHandler(store, getPort, pdfRenderer) {
     if (pdfRenderer && url.pathname === '/api/local/pdf' && req.method === 'POST') {
       if (!store.authenticate(req.headers['x-slidestudio-token'])) throw new LocalFileError(403, '本地保存凭证已失效，请刷新后重试。', 'INVALID_TOKEN')
       await pdfRenderer.handle(req, res)
+      return true
+    }
+    if (url.pathname === '/api/local/files' && req.method === 'GET') {
+      if (!store.authenticate(req.headers['x-slidestudio-token'])) throw new LocalFileError(403, '本地保存凭证已失效，请刷新后重试。', 'INVALID_TOKEN')
+      const result = await store.read(url.searchParams.get('name'), req.headers['x-slidestudio-file-key'], req.headers['x-slidestudio-revision'])
+      res.writeHead(result.bytes ? 200 : 204, {
+        'Content-Type': 'application/octet-stream', 'Cache-Control': 'no-store',
+        'X-Content-Type-Options': 'nosniff', 'X-SlideStudio-Revision': result.revision,
+        'X-SlideStudio-Modified': String(result.modified),
+      })
+      res.end(result.bytes)
       return true
     }
     if (url.pathname === '/api/local/files' && req.method === 'POST') {

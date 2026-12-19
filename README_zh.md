@@ -24,6 +24,10 @@ npm start
 
 打开 [http://127.0.0.1:4178](http://127.0.0.1:4178)。按 **⌘S / Ctrl+S** 保存可编辑的 JSON 源稿。选择 **导出 → HTML**，即可发布保留交互的演示文稿。
 
+## 继续编辑
+
+同一浏览器会按文稿记住当前页、缩放、画布位置和选中元素。插页或调序后，只要原页 ID 保留，重新打开时仍能回到该页。用右上角「… → 返回上次修改的位置」可回到最近改动的页面。文稿和磁盘文件同时变化时，可先查看差异。详见[使用说明](开始使用.md#继续编辑)。
+
 ## 导出报告
 
 - **PDF** 支持按选定范围预览。标准 PDF 使用本机 Chrome、Chromium 或 Edge 逐张纸生成，文字可选取。也可以使用浏览器的打印窗口。
@@ -36,7 +40,7 @@ npm start
 
 ## 与 Agent 协作
 
-本地 Agent 可通过 JSON、HTML 或浏览器 API 创建和修改幻灯片。详见 [Agent 指南](AGENTS.md)和 [API 文档](doc/LOCAL_AGENT_API.md)。
+本地 Agent 可通过 JSON、HTML 或浏览器 API 创建和修改幻灯片。科研报告可参考[学术幻灯片风格指南](SCIENCE_STYLE.md)。详见 [Agent 指南](AGENTS.md)和 [API 文档](doc/LOCAL_AGENT_API.md)。
 
 ## 许可与致谢
 

@@ -54,11 +54,29 @@ screen pixels. `width` and `height` in the document define the canvas.
 | `download()` | Download current native JSON. |
 | `newDocument()` | Replace with a new blank document. |
 
+Keep IDs stable across revisions. For whole-deck edits use
+`loadDocument(updated, { preserveView: true })`. This restores the editor view
+but still clears the file binding and undo history. Use `selectSlide(id)` for
+temporary inspection. Pass `{ remember: true }` as its second argument only
+when asked to leave the editor on that slide. If `getStatus().conflict` is
+present, preserve both versions and let the user choose.
+
 There is no public `exportHTML`, `exportPDF`, or `exportPPTX` browser method. Use the visible
 **Export** dialog through browser automation. Language is selected in the header;
 changing language does not translate document content. The API is a browser
 interface, not a network REST endpoint. For offline file generation, write native
 JSON using filesystem tools, then open it in the editor for validation and review.
+
+## Scientific presentations
+
+For research talks and scientific slides, use [SCIENCE_STYLE.md](SCIENCE_STYLE.md)
+as the default when the user has no specific instructions. Explicit requests
+take priority, followed by the presentation project's own style guide and
+established design. Apply the defaults only where they fit. Keep the shared
+guide generic and put project-specific preferences in the project's STYLE.md.
+
+制作科研报告或学术幻灯片时，用户没有特别指定的部分可参考
+[SCIENCE_STYLE.md](SCIENCE_STYLE.md)。优先遵循用户要求和项目已有的风格。
 
 ## Learn the user's editing style
 

@@ -128,6 +128,7 @@ const createHarness = async () => {
     '@/utils/nativeAudio': nativeAudio,
     '@/utils/nativeVideo': nativeVideo,
     '@/utils/nativeMedia': nativeMedia,
+    '@/services/documentPositions': await server.ssrLoadModule('/src/services/documentPositions.ts'),
   })
   return {
     html, local, store,

@@ -39,6 +39,24 @@ export const preloadOutputConfiguration = (): Promise<LocalOutputConfig | null> 
   return configuration
 }
 
+/** Conditional, read-only refresh. A failed read never advances the save baseline. */
+export const readOutputFile = async (binding: OutputFileBinding) => {
+  const config = await preloadOutputConfiguration()
+  if (!config) throw new Error('无法读取本地文稿。')
+  const response = await fetch(`/api/local/files?name=${encodeURIComponent(binding.fileName)}`, {
+    cache: 'no-store', signal: AbortSignal.timeout(15000),
+    headers: {
+      'X-SlideStudio-Token': config.token,
+      'X-SlideStudio-File-Key': binding.fileKey,
+      'X-SlideStudio-Revision': binding.revision,
+    },
+  })
+  const revision = response.headers.get('X-SlideStudio-Revision')
+  if (!response.ok || !revision || !/^[a-f0-9]{64}$/.test(revision)) throw new Error('无法读取本地文稿。')
+  if (response.status === 204 && revision === binding.revision) return null
+  return { contents: await response.text(), revision, modified: Number(response.headers.get('X-SlideStudio-Modified')) }
+}
+
 const writeOutput = async (
   data: Blob | string | Uint8Array,
   fileName: string,

@@ -61,7 +61,7 @@
             v-contextmenu="contextmenusThumbnailItem"
           >
             <div class="label" :class="{ 'offset-left': index >= 99 }">{{ fillDigit(index + 1, 2) }}</div>
-            <ThumbnailSlide class="thumbnail" :slide="element" :size="120" :visible="index < slidesLoadLimit" />
+            <ThumbnailSlide class="thumbnail" :slide="element" :size="120" :visible="index < slidesLoadLimit || Math.abs(index - slideIndex) < 6" />
 
             <div class="note-flag" v-if="element.notes && element.notes.length" @click="openNotesPanel()">{{ element.notes.length }}</div>
           </div>
@@ -75,7 +75,8 @@
 
 <script lang="ts" setup>
 import { t } from '@/i18n'
-import { computed, nextTick, ref, watch, useTemplateRef } from 'vue'
+import { thumbnailView } from '@/services/documentPositions'
+import { computed, nextTick, onMounted, onUnmounted, ref, watch, useTemplateRef } from 'vue'
 import { storeToRefs } from 'pinia'
 import { useMainStore, useSlidesStore, useKeyboardStore } from '@/store'
 import type { Slide, SlideTheme } from '@/types/slides'
@@ -135,6 +136,31 @@ const {
 
 // 页面被切换时
 const thumbnailsRef = useTemplateRef<InstanceType<typeof Draggable>>('thumbnailsRef')
+let release: (() => void) | undefined
+let restoring = false
+const listElement = (): HTMLElement | undefined => thumbnailsRef.value?.$el
+const activeItem = () => listElement()?.querySelector<HTMLElement>('.thumbnail-item.active')
+onMounted(() => {
+  release = thumbnailView.bind({
+    read() {
+      const list = listElement(), item = activeItem()
+      if (!list || !item || !list.clientHeight) return
+      return (item.getBoundingClientRect().top - list.getBoundingClientRect().top) / list.clientHeight
+    },
+    apply(offset) {
+      restoring = true
+      nextTick(() => {
+        const list = listElement(), item = activeItem()
+        if (list && item && list.clientHeight) {
+          const desired = Math.max(0, Math.min(list.clientHeight - item.offsetHeight, (offset ?? .4) * list.clientHeight))
+          list.scrollTop += item.getBoundingClientRect().top - list.getBoundingClientRect().top - desired
+        }
+        restoring = false
+      })
+    },
+  })
+})
+onUnmounted(() => release?.())
 watch(() => slideIndex.value, () => {
 
   // 清除多选状态的幻灯片
@@ -143,12 +169,12 @@ watch(() => slideIndex.value, () => {
   }
 
   // 检查当前页缩略图是否在可视范围，不在的话需要滚动到对应的位置
+  if (restoring) return
   nextTick(() => {
+    if (restoring) return
     const activeThumbnailRef: HTMLElement = thumbnailsRef.value?.$el?.querySelector('.thumbnail-item.active')
     if (thumbnailsRef.value && activeThumbnailRef && !isElementInViewport(activeThumbnailRef, thumbnailsRef.value.$el)) {
-      setTimeout(() => {
-        activeThumbnailRef.scrollIntoView({ behavior: 'smooth' })
-      }, 100)
+      activeThumbnailRef.scrollIntoView({ block: 'nearest', behavior: 'smooth' })
     }
   })
 }, { immediate: true })

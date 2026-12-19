@@ -55,7 +55,8 @@
 
 <script lang="ts" setup>
 import { t } from '@/i18n'
-import { computed, onMounted, ref } from 'vue'
+import { computed, onMounted, onBeforeUnmount, ref } from 'vue'
+import { beginPresentation, finishPresentation } from '@/services/localDocument'
 import { storeToRefs } from 'pinia'
 import { useSlidesStore } from '@/store'
 import type { Mode } from '@/types/mobile'
@@ -77,7 +78,9 @@ const toolVisible = ref(false)
 
 const playerSize = ref({ width: 0, height: 0 })
 
+onBeforeUnmount(finishPresentation)
 onMounted(() => {
+  beginPresentation()
   if (slideIndex.value !== 0) slidesStore.updateSlideIndex(0)
 
   playerSize.value = {

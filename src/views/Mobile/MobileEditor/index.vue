@@ -65,7 +65,7 @@ defineProps<{
 
 const slidesStore = useSlidesStore()
 const mainStore = useMainStore()
-const { slideIndex, currentSlide, viewportRatio, viewportSize } = storeToRefs(slidesStore)
+const { currentSlide, viewportRatio, viewportSize } = storeToRefs(slidesStore)
 const { activeElementIdList, handleElement } = storeToRefs(mainStore)
 
 const contentRef = useTemplateRef<HTMLElement>('contentRef')
@@ -88,7 +88,6 @@ const canvasScale = computed(() => {
 
 onMounted(() => {
   if (activeElementIdList.value.length) mainStore.setActiveElementIdList([])
-  if (slideIndex.value !== 0) slidesStore.updateSlideIndex(0)
 })
 
 const viewportStyles = computed(() => ({

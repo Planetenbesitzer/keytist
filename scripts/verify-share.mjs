@@ -121,9 +121,15 @@ async function verifyRuntime(zip, directory, expectedVersion) {
     })
     assert(repeated.ok, `Bound JSON update failed: ${repeated.status}`)
     assert(await fs.readFile(binding.path, 'utf8') === updated, 'Updated JSON did not read back exactly')
+    const readHeaders = { ...headers, 'X-SlideStudio-File-Key': binding.fileKey, 'X-SlideStudio-Revision': binding.revision }
+    const endpoint = `${origin}/api/local/files?name=${encodeURIComponent(binding.fileName)}`
+    const read = await fetch(endpoint, { headers: readHeaders })
+    assert(read.ok && await read.text() === updated, 'Changed bound file could not be reopened')
+    readHeaders['X-SlideStudio-Revision'] = read.headers.get('x-slidestudio-revision')
+    assert((await fetch(endpoint, { headers: readHeaders })).status === 204, 'Unchanged bound file was re-sent')
     const metadata = JSON.parse(await fs.readFile(path.join(bundle, 'package.json'), 'utf8'))
     assert(metadata.version === expectedVersion, 'Runtime version does not match inspected archive')
-    return { version: metadata.version, isolatedBoot: true, entryAssetHashes: true, catalogFiles: catalog.files.length, jsonSaveAndReadback: true, boundUpdateAndReadback: true }
+    return { version: metadata.version, isolatedBoot: true, entryAssetHashes: true, catalogFiles: catalog.files.length, jsonSaveAndReadback: true, boundUpdateAndReadback: true, conditionalReopen: true }
   }
   finally {
     await stopChild(child)
@@ -136,6 +142,7 @@ export async function verifyShareArchive(archive) {
   await run('unzip', ['-tq', archive], { maxBuffer: 4 * 1024 * 1024 })
   const archiveBytes = await fs.readFile(archive)
   const zip = await JSZip.loadAsync(archiveBytes)
+  for (const file of ['AGENTS.md', 'AGENT.md', 'SCIENCE_STYLE.md']) assert(zip.file(`Keytist/${file}`), `Missing agent guide: ${file}`)
   for (const relative of allowedExamples) assert(zip.file(`Keytist/${relative}`), `Missing public example: ${relative}`)
   for (const [name, entry] of Object.entries(zip.files)) {
     assertPublicName(name)

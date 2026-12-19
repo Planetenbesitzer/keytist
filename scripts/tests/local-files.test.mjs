@@ -253,3 +253,41 @@ test('actual serve entry preserves static pages and harmless duplicate startup',
   assert.equal(duplicateCode, 0)
   assert.equal((await fetch(origin)).status, 200)
 })
+
+test('conditional JSON reads require the session and the exact file binding, including after restart', async t => {
+  const f = await fixture(t)
+  const file = (await f.save('deck.json', '{"title":"one"}')).body
+  const other = (await f.save('other.json', '{}')).body
+  const headers = { 'X-SlideStudio-Token': f.config.token, 'X-SlideStudio-File-Key': file.fileKey, 'X-SlideStudio-Revision': file.revision }
+  const url = '/api/local/files?name=deck.json'
+  const read = opts => fetch(f.origin + url, { headers: opts })
+  assert.equal((await read({})).status, 403)
+  assert.equal((await read({ ...headers, Origin: 'https://example.com' })).status, 403)
+  assert.equal((await read({ 'X-SlideStudio-Token': f.config.token })).status, 409)
+  assert.equal((await read({ ...headers, 'X-SlideStudio-File-Key': other.fileKey })).status, 409)
+  assert.equal((await read(headers)).status, 204)
+  await fs.writeFile(file.path, '{"title":"two"}')
+  const result = await read(headers)
+  assert.equal(result.status, 200)
+  assert.equal(await result.text(), '{"title":"two"}')
+  assert.match(result.headers.get('cache-control'), /no-store/)
+  assert.notEqual(result.headers.get('x-slidestudio-revision'), file.revision)
+  assert.equal((await f.save(file.fileName, 'refuse outdated', file)).status, 409)
+  const restarted = await f.restart()
+  const response = await fetch(restarted.origin + url, { headers: { ...headers, 'X-SlideStudio-Token': restarted.config.token } })
+  assert.equal(await response.text(), '{"title":"two"}')
+})
+
+test('bound reads refuse non-JSON, symlink, hard link, oversized and removed destinations', async t => {
+  const f = await fixture(t, { maxBytes: 64 })
+  const pdf = (await f.save('report.pdf', 'PDF')).body
+  assert.throws(() => f.store.read(pdf.fileName, pdf.fileKey), { code: 'REVISION_CONFLICT' })
+  const file = (await f.save('small.json', '{}')).body
+  const check = () => assert.rejects(f.store.read(file.fileName, file.fileKey))
+  await fs.writeFile(file.path, 'x'.repeat(65)); await check()
+  await fs.unlink(file.path); await check()
+  await fs.link(pdf.path, file.path); await check()
+  await fs.unlink(file.path)
+  await fs.symlink(pdf.path, file.path); await check()
+  assert.equal(await fs.readFile(pdf.path, 'utf8'), 'PDF')
+})

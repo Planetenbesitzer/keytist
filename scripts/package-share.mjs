@@ -143,7 +143,7 @@ try {
   for (const name of ['src', 'public', 'dist', 'doc', 'scripts']) {
     await fs.cp(path.join(root, name), path.join(bundle, name), { recursive: true, filter: file => !ignored.has(path.basename(file)) && !file.endsWith('.tsbuildinfo') })
   }
-  const files = ['AGENTS.md', 'LICENSE', 'README.md', 'README_zh.md', '开始使用.md', 'package.json', 'package-lock.json', 'index.html', 'env.d.ts', 'vite.config.ts', 'tsconfig.app.json', 'tsconfig.json', 'tsconfig.node.json', 'components.d.ts', '.gitignore', '.eslintrc.cjs', 'commitlint.config.cjs', '启动 Keytist.command', '安装到应用程序.command', 'Start Keytist.bat', 'start-keytist.sh']
+  const files = ['AGENTS.md', 'AGENT.md', 'SCIENCE_STYLE.md', 'LICENSE', 'README.md', 'README_zh.md', '开始使用.md', 'package.json', 'package-lock.json', 'index.html', 'env.d.ts', 'vite.config.ts', 'tsconfig.app.json', 'tsconfig.json', 'tsconfig.node.json', 'components.d.ts', '.gitignore', '.eslintrc.cjs', 'commitlint.config.cjs', '启动 Keytist.command', '安装到应用程序.command', 'Start Keytist.bat', 'start-keytist.sh']
   for (const name of files) await fs.copyFile(path.join(root, name), path.join(bundle, name))
   await fs.mkdir(path.join(bundle, 'examples'))
   for (const name of publicExampleFiles) await fs.copyFile(path.join(root, 'examples', name), path.join(bundle, 'examples', name))

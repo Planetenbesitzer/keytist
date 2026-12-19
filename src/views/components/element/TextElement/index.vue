@@ -65,6 +65,7 @@
 </template>
 
 <script lang="ts" setup>
+import { measureTextBox } from '@/services/documentPositions'
 import { computed, nextTick, onMounted, onUnmounted, ref, watch, useTemplateRef, type CSSProperties } from 'vue'
 import { storeToRefs } from 'pinia'
 import { debounce } from 'lodash'
@@ -206,7 +207,7 @@ const updateTextElementHeight = (entries: ResizeObserverEntry[]) => {
     else realWidthCache.value = realWidth
   }
 }
-const resizeObserver = new ResizeObserver(updateTextElementHeight)
+const resizeObserver = new ResizeObserver(entries => measureTextBox(() => updateTextElementHeight(entries)))
 
 onMounted(() => {
   if (elementRef.value) resizeObserver.observe(elementRef.value)

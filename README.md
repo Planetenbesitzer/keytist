@@ -24,6 +24,10 @@ npm start
 
 Open [http://127.0.0.1:4178](http://127.0.0.1:4178). Press **⌘S / Ctrl+S** to write an editable JSON file. Choose **Export → HTML** to publish a presentation with its interactions intact.
 
+## Resume editing
+
+Keytist remembers the slide, zoom, canvas position and selection for each file in the same browser. Reordering the deck keeps you on the same slide when its ID is preserved. Use **More → Go to last edit** to revisit a change. If both the draft and disk file changed, review the differences before switching versions. See the [session guide](doc/LOCAL_AGENT_API.md#resuming-an-editing-session).
+
 ## Export a talk
 
 - **PDF** previews the selected slides. Standard PDF keeps text selectable and renders one sheet at a time with a locally installed Chrome, Chromium, or Edge. You can also use the browser’s print dialog.
@@ -36,7 +40,7 @@ The release ZIP includes the five-slide showcase in both languages: **English** 
 
 ## Work with an agent
 
-A local agent can create or edit slides through JSON, HTML or the browser API. See the [agent guide](AGENTS.md) and [API reference](doc/LOCAL_AGENT_API.md).
+A local agent can create or edit slides through JSON, HTML or the browser API. For research talks, start with [Scientific slides](SCIENCE_STYLE.md). See the [agent guide](AGENTS.md) and [API reference](doc/LOCAL_AGENT_API.md).
 
 ## License
 

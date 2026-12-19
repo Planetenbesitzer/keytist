@@ -1,4 +1,5 @@
-import { ref, computed, onMounted, onUnmounted, watch, type ShallowRef } from 'vue'
+import { canvasView, type Viewport } from '@/services/documentPositions'
+import { ref, nextTick, computed, onMounted, onUnmounted, watch, type ShallowRef } from 'vue'
 import { storeToRefs } from 'pinia'
 import { useMainStore, useSlidesStore } from '@/store'
 
@@ -124,12 +125,40 @@ export default (canvasRef: ShallowRef<HTMLElement | null>) => {
   }))
 
   // 监听画布尺寸发生变化时，重置可视区域的位置
-  const resizeObserver = new ResizeObserver(initViewportPosition)
+  const read = (): Viewport | undefined => {
+    if (!canvasSize.value.width || !canvasScale.value) return
+    const width = viewportSize.value * canvasScale.value
+    return {
+      zoom: canvasPercentage.value,
+      x: (canvasSize.value.width / 2 - viewportLeft.value) / width,
+      y: (canvasSize.value.height / 2 - viewportTop.value) / (width * viewportRatio.value),
+    }
+  }
+  const center = (view?: Viewport) => {
+    initViewportPosition()
+    if (!view || !canvasSize.value.width) return
+    const width = viewportSize.value * canvasScale.value
+    const height = width * viewportRatio.value
+    const clamp = (value: number) => Math.max(0, Math.min(1, value))
+    viewportLeft.value = canvasSize.value.width / 2 - width * clamp(view.x)
+    viewportTop.value = canvasSize.value.height / 2 - height * clamp(view.y)
+    mainStore.setCanvasDragged(view.x !== .5 || view.y !== .5)
+    updatePanBounds(true)
+  }
+  const resizeObserver = new ResizeObserver(() => center(read()))
+  let release: (() => void) | undefined
+  const apply = (view?: Viewport) => {
+    mainStore.setCanvasPercentage(view?.zoom ?? 90)
+    mainStore.setCanvasDragged(false)
+    nextTick(() => center(view))
+  }
 
   onMounted(() => {
+    release = canvasView.bind({ read, apply })
     if (canvasRef.value) resizeObserver.observe(canvasRef.value)
   })
   onUnmounted(() => {
+    release?.()
     resizeObserver.disconnect()
   })
 

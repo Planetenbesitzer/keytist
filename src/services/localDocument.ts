@@ -7,7 +7,11 @@ import type { AutomaticPageNumberConfig, PPTElement, Slide, SlideTheme } from '@
 import { getEmbeddedFonts, restoreEmbeddedFonts, type EmbeddedFont } from '@/utils/localFonts'
 import { renderLatex } from '@/utils/latex'
 import { normalizeInlineMathHTML } from '@/utils/inlineMath'
-import { preloadOutputConfiguration, saveOutputFile, type OutputFileBinding } from '@/services/outputFiles'
+import {
+  anchorAt, authoredSlide, canvasView, comparePages, findPosition, isMeasuringText, relatedSlides, resolveAnchor, restorePosition, thumbnailView,
+  type EditorPosition, type PositionRecord, type SlideAnchor,
+} from '@/services/documentPositions'
+import { preloadOutputConfiguration, readOutputFile, saveOutputFile, type OutputFileBinding } from '@/services/outputFiles'
 import { assertNativeFileUnchanged, getNativeFileRevision } from '@/utils/nativeFileRevision'
 import { normalizeImageShadow } from '@/utils/imageShadow'
 import { normalizeHtmlSlide, parseHtmlDocumentAsync, type ImportHtmlOptions, type HtmlViewport } from '@/services/htmlDocument'
@@ -40,7 +44,9 @@ interface StarterDocument {
 interface WritableDocumentFile {
   name: string
   getFile(): Promise<File>
-  requestPermission?: (options: { mode: 'readwrite' }) => Promise<PermissionState>
+  isSameEntry?: (other: unknown) => Promise<boolean>
+  queryPermission?: (options: { mode: 'read' }) => Promise<PermissionState>
+  requestPermission?: (options: { mode: 'readwrite' | 'read' }) => Promise<PermissionState>
   createWritable(): Promise<{
     write(data: string): Promise<void>
     close(): Promise<void>
@@ -70,19 +76,64 @@ interface StoredDocument {
   fileHandle?: WritableDocumentFile
   nativeFileBound?: boolean
   nativeFileRevision?: string
+  positionKey?: string
+  cleanDigest?: string
+  generation?: string
+}
+
+interface DiskVersion {
+  picked?: OpenedFile
+  document: LocalDocument
+  revision: string
+  modified: number
+}
+
+interface LoadOptions {
+  preserveView?: boolean
+  slide?: string | number
+}
+
+interface FileConflict {
+  localTime: number
+  diskTime: number
+  localCount: number
+  diskCount: number
+  changes: ReturnType<typeof comparePages>
 }
 
 // Keep this database separate from the temporary per-session undo database.
 const documentDatabase = new Dexie('KeynoteLocalDocuments') as Dexie & {
   documents: EntityTable<StoredDocument, 'id'>
+  positions: EntityTable<PositionRecord, 'key'>
+  heads: EntityTable<{ id: string; generation: string; positionKey?: string }, 'id'>
 }
 documentDatabase.version(1).stores({ documents: 'id' })
+documentDatabase.version(2).stores({ positions: 'key, updatedAt', heads: 'id' })
+
+const preference = 'keytist:restore-view'
+const readPreference = () => {
+  try {
+    return window.localStorage.getItem(preference) !== 'off'
+  }
+  catch {
+    return true
+  }
+}
 
 export const localDocumentState = reactive({
   ready: false,
   saving: false,
   pending: false,
   restored: false,
+  restoreView: readPreference(),
+  lastEditedId: '',
+  dirty: false,
+  checking: false,
+  reconnect: false,
+  conflict: null as FileConflict | null,
+  conflictVisible: false,
+  switching: false,
+  hasBackup: false,
   lastSavedAt: 0,
   fileSavedAt: 0,
   fileName: '',
@@ -103,6 +154,19 @@ let maxSaveTimer: ReturnType<typeof setTimeout> | undefined
 let pendingWrite: Promise<void> = Promise.resolve()
 let documentOperation: Promise<unknown> = Promise.resolve()
 let queuedWrites = 0
+let positionKey = nanoid()
+let cleanDigest: string | undefined
+let expectedGeneration: string | undefined
+let activeView: EditorPosition | undefined
+let lastEdited: SlideAnchor | undefined
+let programmatic = false
+let presenting = false
+let preview = false
+let observedIndex = 0
+let viewTimer: ReturnType<typeof setTimeout> | undefined
+let lastInteraction = 0
+let viewPending = false
+let conflictVersion: DiskVersion | undefined
 let documentSession = 0
 let revision = 0
 let applyingDocument = false
@@ -234,6 +298,144 @@ export const getLocalDocument = (): LocalDocument => {
   })
 }
 
+const positionFor = (slides: Slide[], index: number, edited?: SlideAnchor): EditorPosition => ({
+  order: slides.map(s => s.id), page: anchorAt(slides, index), edited, selected: [],
+})
+
+const captureView = () => {
+  if (applyingDocument || presenting || preview || programmatic) return activeView
+  const store = useSlidesStore()
+  if (!store.slides[store.slideIndex]) return activeView
+  activeView = {
+    ...positionFor(store.slides, store.slideIndex, lastEdited),
+    selected: [...(useMainStore().activeElementIdList || [])],
+    viewport: canvasView.read(), thumbnailOffset: thumbnailView.read(),
+  }
+  return activeView
+}
+
+const showView = (view: EditorPosition) => {
+  activeView = view
+  observedIndex = view.page.index
+  preview = false
+  lastEdited = view.edited
+  localDocumentState.lastEditedId = lastEdited?.id || ''
+  useMainStore().setActiveElementIdList([...view.selected])
+  canvasView.restore(view.viewport)
+  thumbnailView.restore(view.thumbnailOffset)
+}
+
+const positionRecord = (): PositionRecord | undefined => {
+  if (!activeView) return
+  // The binding is still needed to re-open an unsaved file draft even when
+  // the user opts out of remembering editor coordinates.
+  const position = localDocumentState.restoreView ? activeView : positionFor(useSlidesStore().slides, 0)
+  return {
+    key: positionKey, fileName: localDocumentState.fileName, fileKey: outputBinding?.fileKey,
+    handle: fileHandle, updatedAt: lastInteraction, position,
+  }
+}
+
+const putPosition = async (record: PositionRecord) => {
+  const previous = await documentDatabase.positions.get(record.key)
+  if (previous && previous.updatedAt > record.updatedAt) return
+  try {
+    await documentDatabase.positions.put(record)
+  }
+  catch (error) {
+    if (!record.handle || (error as Error).name !== 'DataCloneError') throw error
+    await documentDatabase.positions.put({ ...record, handle: undefined })
+  }
+}
+
+// A delayed pagehide from another tab must never become a new interaction.
+const flushView = async () => {
+  clearTimeout(viewTimer)
+  if (!viewPending || applyingDocument) return
+  viewPending = false
+  captureView()
+  const record = positionRecord()
+  if (!record) return
+  await documentDatabase.transaction('rw', documentDatabase.heads, documentDatabase.positions, async () => {
+    const head = await documentDatabase.heads.get('current')
+    if (head?.generation === expectedGeneration) await putPosition(record)
+  }).catch(() => {
+    if (record.key === positionKey) viewPending = true
+  })
+}
+
+const rememberView = () => {
+  if (!localDocumentState.ready || !localDocumentState.restoreView || applyingDocument || preview || presenting || programmatic) return
+  lastInteraction = Date.now()
+  viewPending = true
+  clearTimeout(viewTimer)
+  viewTimer = setTimeout(() => void flushView(), 90)
+}
+
+export const toggleRestoreView = () => {
+  localDocumentState.restoreView = !localDocumentState.restoreView
+  try {
+    window.localStorage.setItem(preference, localDocumentState.restoreView ? 'on' : 'off')
+  }
+  catch { /* Session-only when preferences are unavailable. */ }
+  if (localDocumentState.restoreView) rememberView()
+}
+
+export const beginPresentation = () => {
+  if (presenting) return
+  captureView()
+  presenting = true
+}
+
+export const finishPresentation = () => {
+  if (!presenting) return
+  if (activeView) {
+    const store = useSlidesStore()
+    const view = restorePosition(activeView, store.slides)
+    store.updateSlideIndex(view.page.index)
+    showView(view)
+  }
+  presenting = false
+}
+
+export const returnToLastEdit = () => {
+  if (!lastEdited) return
+  const store = useSlidesStore()
+  const target = resolveAnchor(lastEdited, store.slides, activeView?.order || [])
+  preview = false
+  useMainStore().setActiveElementIdList([])
+  store.updateSlideIndex(target.index)
+  rememberView()
+}
+
+// The content token and the file revision are independent. Formatting,
+// imported titles and regenerated glyphs need not match the bytes on disk.
+const digest = (doc: LocalDocument) => globalThis.crypto?.subtle ?
+  getNativeFileRevision(JSON.stringify({ ...doc, slides: doc.slides.map(authoredSlide) })) : Promise.resolve(undefined)
+
+const commitDraft = (record: StoredDocument, view?: PositionRecord) =>
+  documentDatabase.transaction('rw', documentDatabase.documents, documentDatabase.heads, documentDatabase.positions, async () => {
+    const head = await documentDatabase.heads.get('current')
+    if (head?.generation !== expectedGeneration) throw new Error('另一个窗口已更新草稿，请另存为以保留此窗口的修改。')
+    if (view) {
+      await putPosition(view)
+      // Retain only the current unbound session, plus files that can be
+      // opened again. Never evict a draft to make room for a position.
+      if (head?.positionKey && head.positionKey !== view.key) {
+        const old = await documentDatabase.positions.get(head.positionKey)
+        if (old && !old.fileName) await documentDatabase.positions.delete(old.key)
+      }
+    }
+    try {
+      await documentDatabase.documents.put(record)
+    }
+    catch (error) {
+      if (!record.fileHandle || (error as Error).name !== 'DataCloneError') throw error
+      await documentDatabase.documents.put({ ...record, fileHandle: undefined })
+    }
+    await documentDatabase.heads.put({ id: 'current', generation: record.generation!, positionKey: record.positionKey })
+  })
+
 /** Await this to know that the latest document is durably stored in IndexedDB. */
 export const flushLocalDocument = (): Promise<void> => {
   if (saveTimer) clearTimeout(saveTimer)
@@ -244,10 +446,13 @@ export const flushLocalDocument = (): Promise<void> => {
   const document = getLocalDocument()
   const store = useSlidesStore()
   const writeRevision = revision
+  const session = documentSession
+  if (viewPending) captureView()
+  const view = positionRecord()
   const record: StoredDocument = {
-    id: 'current',
+    id: 'current', generation: nanoid(), cleanDigest, positionKey,
     document,
-    slideIndex: store.slideIndex,
+    slideIndex: activeView?.page.index ?? store.slideIndex,
     updatedAt: Date.now(),
     fileName: localDocumentState.fileName,
     filePath: localDocumentState.filePath,
@@ -262,15 +467,11 @@ export const flushLocalDocument = (): Promise<void> => {
   pendingWrite = pendingWrite.catch(() => undefined).then(async () => {
     try {
       await embedMediaSources(record.document)
-      try {
-        await documentDatabase.documents.put(record)
-      }
-      catch (error) {
-        // Native handles are serializable in supporting browsers. If a browser
-        // cannot persist one, keep the document and require a target next time.
-        if (!record.fileHandle || (error as Error).name !== 'DataCloneError') throw error
-        await documentDatabase.documents.put({ ...record, fileHandle: undefined })
-      }
+      const dirty = record.cleanDigest ? await digest(record.document) !== record.cleanDigest : true
+      await commitDraft(record, view)
+      expectedGeneration = record.generation
+      if (session !== documentSession) return
+      if (writeRevision === revision) localDocumentState.dirty = dirty
       localDocumentState.lastSavedAt = record.updatedAt
       localDocumentState.error = ''
       if (writeRevision === revision) localDocumentState.pending = false
@@ -312,9 +513,10 @@ const scheduleLocalSave = () => {
   }
 }
 
-const applyDocument = async (document: LocalDocument, slideIndex = 0, resetHistory = true) => {
+const applyDocument = async (document: LocalDocument, slideIndex = 0, resetHistory = true, view?: EditorPosition) => {
   const previousFonts = getEmbeddedFonts()
   applyingDocument = true
+  localDocumentState.switching = true
   try {
     await restoreEmbeddedFonts(document.embeddedFonts)
     const nextIndex = Math.min(Math.max(0, slideIndex), document.slides.length - 1)
@@ -332,6 +534,8 @@ const applyDocument = async (document: LocalDocument, slideIndex = 0, resetHisto
       viewportRatio: document.height / document.width,
       slideIndex: nextIndex,
     })
+    showView(view ?? positionFor(store.slides, nextIndex))
+    lastInteraction = Date.now()
   }
   catch (error) {
     await restoreEmbeddedFonts(previousFonts)
@@ -339,14 +543,67 @@ const applyDocument = async (document: LocalDocument, slideIndex = 0, resetHisto
   }
   finally {
     applyingDocument = false
+    localDocumentState.switching = false
     // A debounce timer may have fired while a file/font was being prepared.
     // Resume any pending save even when that import ultimately failed.
     if (localDocumentState.ready && localDocumentState.pending) scheduleLocalSave()
   }
 }
 
-const replaceLocalDocument = async (document: LocalDocument, openedFile?: { file: File; handle?: WritableDocumentFile; revision?: string }) => {
-  await applyDocument(document)
+interface OpenedFile {
+  file: File
+  handle?: WritableDocumentFile
+  revision?: string
+}
+
+const clearConflict = () => {
+  conflictVersion = undefined
+  localDocumentState.conflict = null
+  localDocumentState.conflictVisible = false
+  localDocumentState.reconnect = false
+}
+
+const beforeReplacement = async () => {
+  if (!localDocumentState.ready) return
+  await flushPendingHistorySnapshots()
+  await flushView()
+  if (localDocumentState.pending) await flushLocalDocument()
+  await pendingWrite
+}
+
+const prepareOpen = async (document: LocalDocument, openedFile?: OpenedFile, options: LoadOptions = {}) => {
+  const store = useSlidesStore()
+  const previous = captureView()
+  let view: EditorPosition | undefined
+  let key = nanoid()
+  if (openedFile) {
+    const records = await documentDatabase.positions.orderBy('updatedAt').reverse().toArray().catch(() => [])
+    const found = await findPosition(records, openedFile.file.name, document.slides, openedFile.handle)
+    if (found) {
+      key = found.key
+      view = found.position
+    }
+  }
+  else if (previous && (options.preserveView ?? (store.title === document.title && relatedSlides(previous.order, document.slides)))) {
+    view = previous
+  }
+  let target: EditorPosition | undefined = view && (options.preserveView ?? localDocumentState.restoreView) ? restorePosition(view, document.slides) : undefined
+  if (options.slide !== undefined) {
+    const index = typeof options.slide === 'number' ? options.slide : document.slides.findIndex(s => s.id === options.slide)
+    if (!Number.isInteger(index) || index < 0 || index >= document.slides.length) throw new Error('幻灯片不存在。')
+    target = positionFor(document.slides, index, target?.edited)
+  }
+  return { key, target }
+}
+
+const replaceLocalDocument = async (document: LocalDocument, openedFile?: OpenedFile, options?: LoadOptions) => {
+  await beforeReplacement()
+  const { key, target } = await prepareOpen(document, openedFile, options)
+  if (openedFile && await resumeDraft(key, openedFile, document)) return getLocalDocument()
+  await archiveDraft(key)
+  await applyDocument(document, target?.page.index, true, target)
+  positionKey = key
+  clearConflict()
   documentSession++
   fileHandle = openedFile?.handle
   nativeFileRevision = openedFile?.revision
@@ -356,14 +613,15 @@ const replaceLocalDocument = async (document: LocalDocument, openedFile?: { file
   localDocumentState.fileName = openedFile?.file.name || ''
   localDocumentState.filePath = ''
   localDocumentState.fileSavedAt = 0
+  cleanDigest = openedFile ? await digest(getLocalDocument()) : undefined
   scheduleLocalSave()
   await flushLocalDocument().catch(() => undefined)
   return getLocalDocument()
 }
 
-export const loadLocalDocument = (input: LocalDocument | string | unknown) => {
+export const loadLocalDocument = (input: LocalDocument | string | unknown, options: LoadOptions = {}) => {
   const document = normalizeLocalDocument(input)
-  return enqueueDocumentOperation(() => replaceLocalDocument(document))
+  return enqueueDocumentOperation(() => replaceLocalDocument(document, undefined, options))
 }
 
 export const openLocalDocumentFile = (file: File | Promise<File>, handle?: WritableDocumentFile) => {
@@ -371,7 +629,7 @@ export const openLocalDocumentFile = (file: File | Promise<File>, handle?: Writa
   void selectedFile.catch(() => undefined)
   return enqueueDocumentOperation(async () => {
     const source = await selectedFile
-    const [contents, revision] = await Promise.all([source.text(), handle ? getNativeFileRevision(source) : undefined])
+    const [contents, revision] = await Promise.all([source.text(), handle || globalThis.crypto?.subtle ? getNativeFileRevision(source) : undefined])
     const document = normalizeLocalDocument(contents)
     // A renamed/copied JSON can still carry another presentation's old title.
     // File-open identity follows the selected file; API loads retain their title.
@@ -436,6 +694,8 @@ const writeLocalDocumentFile = async (options: { saveAs?: boolean }, nativeSelec
     const result = await saveOutputFile(contents, outputBinding?.fileName || localDocumentState.fileName || suggestedName, outputBinding)
     if (result) {
       if (session !== documentSession) return result
+      cleanDigest = await digest(document)
+      clearConflict()
       outputBinding = { fileName: result.fileName, fileKey: result.fileKey, revision: result.revision }
       localDocumentState.fileName = result.fileName
       localDocumentState.filePath = result.path
@@ -476,6 +736,9 @@ const writeLocalDocumentFile = async (options: { saveAs?: boolean }, nativeSelec
     throw error
   }
   if (session !== documentSession) return { method: 'file' as const, fileName: target.name }
+  if (target !== fileHandle && (!fileHandle || !await target.isSameEntry?.(fileHandle).catch(() => false))) positionKey = nanoid()
+  cleanDigest = await digest(document)
+  clearConflict()
   fileHandle = target
   nativeFileRevision = nextNativeRevision
   localDocumentState.nativeFileBound = true
@@ -571,19 +834,28 @@ export const updateHtmlSlideSource = (slideId: string, source: string, viewport?
     const html = normalizeHtmlSlide({ ...slide.html, source, width: viewport?.width, height: viewport?.height })
     slide.html = html
     normalizeLocalDocument(document)
-    useSlidesStore().updateSlide({ html }, slideId)
+    programmatic = true
+    try {
+      useSlidesStore().updateSlide({ html }, slideId)
+    }
+    finally {
+      programmatic = false
+    }
     await useSnapshotStore().addSnapshot()
     await flushLocalDocument()
     return getLocalDocument()
   })
 }
 
-const selectSlide = (idOrIndex: string | number) => {
+const selectSlide = (idOrIndex: string | number, options: { remember?: boolean } = {}) => {
   const store = useSlidesStore()
   const index = typeof idOrIndex === 'number' ? idOrIndex : store.slides.findIndex(slide => slide.id === idOrIndex)
   if (!Number.isInteger(index) || index < 0 || index >= store.slides.length) throw new Error('幻灯片不存在。')
+  if (!preview) captureView()
+  preview = !options.remember
   useMainStore().setActiveElementIdList([])
   store.updateSlideIndex(index)
+  if (options.remember) rememberView()
 }
 
 const updateElement = (slideId: string, elementId: string, props: Partial<PPTElement>) => {
@@ -603,7 +875,13 @@ const updateElement = (slideId: string, elementId: string, props: Partial<PPTEle
     if (detachNumber) Object.assign(normalizedProps, { autoPageNumber: undefined })
     if (normalizedElement.type === 'text' && 'content' in props) Object.assign(normalizedProps, { content: normalizedElement.content })
     if (normalizedElement.type === 'shape' && 'text' in props) Object.assign(normalizedProps, { text: normalizedElement.text })
-    useSlidesStore().updateElement({ id: elementId, props: normalizedProps, slideId })
+    programmatic = true
+    try {
+      useSlidesStore().updateElement({ id: elementId, props: normalizedProps, slideId })
+    }
+    finally {
+      programmatic = false
+    }
     await useSnapshotStore().addSnapshot()
     await flushLocalDocument()
     return getLocalDocument()
@@ -672,6 +950,266 @@ declare global {
   interface Window { keynoteLocal: KeynoteLocalApi }
 }
 
+// Only dirty, named files need an additional draft while another file is
+// current. Positions are small and independent of those full snapshots.
+const archiveDraft = async (nextKey: string) => {
+  if (!localDocumentState.ready || !localDocumentState.fileName || nextKey === positionKey || !localDocumentState.dirty) return
+  const stored = await documentDatabase.documents.get('current')
+  if (!stored || stored.generation !== expectedGeneration || stored.positionKey !== positionKey) throw new Error('无法安全切换文稿，请先另存为。')
+  await documentDatabase.documents.put({ ...stored, id: 'draft:' + positionKey })
+}
+
+const restoreDraft = async (stored: StoredDocument, resetHistory: boolean) => {
+  const restored = normalizeLocalDocument(stored.document)
+  if (stored.nativeFileBound === undefined && stored.fileName && !stored.outputBinding && !stored.filePath) {
+    restored.title = stored.fileName.replace(/\.json$/i, '') || restored.title
+  }
+  const saved = stored.positionKey && await documentDatabase.positions.get(stored.positionKey)
+  const position = saved && localDocumentState.restoreView ? restorePosition(saved.position, restored.slides) : undefined
+  const index = localDocumentState.restoreView ? position?.page.index ?? stored.slideIndex : 0
+  await applyDocument(restored, index, resetHistory, position)
+  documentSession++
+  clearConflict()
+  positionKey = stored.positionKey || nanoid()
+  cleanDigest = stored.cleanDigest
+  const diskRevision = stored.nativeFileRevision ?? stored.outputBinding?.revision
+  const currentDigest = await digest(stored.document)
+  // A pre-2.7 autosave may lack the content baseline. Only exact equality
+  // with the last JSON bytes proves that such a draft is clean.
+  if (!cleanDigest && diskRevision && currentDigest && await getNativeFileRevision(JSON.stringify(stored.document, null, 2)) === diskRevision) {
+    cleanDigest = currentDigest
+  }
+  localDocumentState.dirty = !cleanDigest || currentDigest !== cleanDigest
+  localDocumentState.lastSavedAt = stored.updatedAt
+  localDocumentState.fileName = stored.fileName || ''
+  localDocumentState.filePath = stored.filePath || ''
+  localDocumentState.fileSavedAt = stored.fileSavedAt || 0
+  outputBinding = stored.outputBinding ? { ...stored.outputBinding } : undefined
+  fileHandle = stored.fileHandle
+  nativeFileRevision = typeof stored.nativeFileRevision === 'string' && /^[a-f0-9]{64}$/.test(stored.nativeFileRevision) ? stored.nativeFileRevision : undefined
+  localDocumentState.nativeFileBound = !!fileHandle
+  localDocumentState.needsSaveTarget = (!!fileHandle && !nativeFileRevision) || (!fileHandle && !!stored.fileName && !outputBinding &&
+    stored.nativeFileBound !== false && !!pickerWindow.showSaveFilePicker)
+}
+
+const resumeDraft = async (key: string, opened: OpenedFile, incoming: LocalDocument) => {
+  if (!opened.revision) return false
+  if (key === positionKey) {
+    if (!localDocumentState.dirty) return false
+  }
+  else {
+    const draft = await documentDatabase.documents.get('draft:' + key)
+    if (!draft) return false
+    if (draft.fileHandle && (!opened.handle || (draft.fileHandle !== opened.handle && !await opened.handle.isSameEntry?.(draft.fileHandle).catch(() => false)))) return false
+    await archiveDraft(key)
+    await restoreDraft(draft, true)
+    if (draft.fileHandle) fileHandle = opened.handle
+    scheduleLocalSave()
+    await flushLocalDocument()
+    await documentDatabase.documents.delete('draft:' + key)
+  }
+  // A fallback File has no reusable read permission. If the match was
+  // based on the filename and slide IDs, only explicit adoption may bind it.
+  if (opened.revision !== (nativeFileRevision ?? outputBinding?.revision) || !fileHandle) {
+    showConflict({ picked: opened, revision: opened.revision, document: incoming, modified: opened.file.lastModified })
+  }
+  return true
+}
+
+const readDiskVersion = async (): Promise<DiskVersion | null> => {
+  let source
+  if (fileHandle && nativeFileRevision) {
+    if (fileHandle.queryPermission && await fileHandle.queryPermission({ mode: 'read' }) !== 'granted') throw new Error('无法读取本地文稿。')
+    const file = await fileHandle.getFile()
+    const revision = await getNativeFileRevision(file)
+    if (revision === nativeFileRevision) return null
+    source = { contents: await file.text(), revision, modified: file.lastModified }
+  }
+  else if (outputBinding) source = await readOutputFile(outputBinding)
+  if (!source) return null
+  const document = normalizeLocalDocument(source.contents)
+  if (fileHandle) document.title = fileHandle.name.replace(/\.json$/i, '') || document.title
+  return { document, modified: source.modified, revision: source.revision }
+}
+
+const showConflict = (disk: DiskVersion) => {
+  const slides = useSlidesStore().slides
+  conflictVersion = disk
+  localDocumentState.conflict = {
+    localTime: localDocumentState.lastSavedAt, diskTime: disk.modified,
+    localCount: slides.length, diskCount: disk.document.slides.length,
+    changes: comparePages(slides, disk.document.slides),
+  }
+  localDocumentState.conflictVisible = true
+}
+
+const adoptVersion = async (disk: DiskVersion) => {
+  const view = captureView()
+  const target = view && localDocumentState.restoreView ? restorePosition(view, disk.document.slides) : undefined
+  await applyDocument(disk.document, target?.page.index, localDocumentState.ready, target)
+  documentSession++
+  if (disk.picked) {
+    fileHandle = disk.picked.handle
+    outputBinding = undefined
+    localDocumentState.fileName = disk.picked.file.name
+    localDocumentState.filePath = ''
+    localDocumentState.nativeFileBound = !!fileHandle
+    localDocumentState.needsSaveTarget = false
+  }
+  if (fileHandle || disk.picked) nativeFileRevision = disk.revision
+  else if (outputBinding) outputBinding = { ...outputBinding, revision: disk.revision }
+  cleanDigest = await digest(getLocalDocument())
+  localDocumentState.dirty = false
+  localDocumentState.fileSavedAt = disk.modified
+  clearConflict()
+  if (localDocumentState.ready) {
+    scheduleLocalSave()
+    await flushLocalDocument()
+  }
+}
+
+const checkDisk = async () => {
+  if (presenting || applyingDocument || conflictVersion?.picked || (!fileHandle && !outputBinding)) return false
+  const start = revision
+  localDocumentState.checking = true
+  try {
+    const disk = await readDiskVersion()
+    localDocumentState.reconnect = false
+    if (!disk) {
+      clearConflict()
+      return false
+    }
+    if (presenting || conflictVersion?.revision === disk.revision) return false
+    // Recheck after I/O, including edits performed while the file was read.
+    const previous = activeView
+    const sameDeck = !previous || relatedSlides(previous.order, disk.document.slides) ||
+      resolveAnchor(previous.page, disk.document.slides, previous.order).matched
+    if (localDocumentState.dirty || localDocumentState.pending || start !== revision || !sameDeck ||
+      (localDocumentState.ready && (useMainStore().disableHotkeys || document.activeElement?.matches('input, textarea, [contenteditable=true]')))) {
+      showConflict(disk)
+      return false
+    }
+    await adoptVersion(disk)
+    return true
+  }
+  catch {
+    // Missing access, a partially written file or invalid JSON must not discard
+    // the last valid draft or advance the revision used by Save.
+    localDocumentState.reconnect = true
+    return false
+  }
+  finally {
+    localDocumentState.checking = false
+  }
+}
+
+export const refreshLocalDocument = () => enqueueDocumentOperation(checkDisk)
+
+export const reconnectLocalDocument = async () => {
+  if (fileHandle?.requestPermission && await fileHandle.requestPermission({ mode: 'read' }) !== 'granted') return
+  await refreshLocalDocument()
+}
+
+export const keepDraft = () => {
+  localDocumentState.conflictVisible = false
+}
+
+export const loadDiskWithBackup = () => enqueueDocumentOperation(async () => {
+  const disk = conflictVersion
+  if (!disk) return
+  await beforeReplacement()
+  const atStart = revision
+  const document = getLocalDocument()
+  await embedMediaSources(document)
+  // The backup has no write binding. If storage is full, stop here.
+  await documentDatabase.documents.put({
+    id: 'backup', document, fileName: localDocumentState.fileName,
+    updatedAt: Date.now(), slideIndex: useSlidesStore().slideIndex,
+  })
+  localDocumentState.hasBackup = true
+  const live = disk.picked ? disk : await readDiskVersion()
+  if (disk.picked?.handle) {
+    const file = await disk.picked.handle.getFile()
+    const revision = await getNativeFileRevision(file)
+    if (revision !== disk.revision) {
+      const incoming = normalizeLocalDocument(await file.text())
+      incoming.title = file.name.replace(/\.json$/i, '') || incoming.title
+      showConflict({ picked: { ...disk.picked, file, revision }, document: incoming, modified: file.lastModified, revision })
+      return
+    }
+  }
+  if (!live) {
+    clearConflict()
+    return
+  }
+  if (live.revision !== disk.revision || atStart !== revision) {
+    showConflict(live)
+    return
+  }
+  await adoptVersion(live)
+})
+
+export const downloadDraftBackup = async () => {
+  const saved = await documentDatabase.documents.get('backup')
+  if (!saved) return
+  saveAs(new Blob([JSON.stringify(saved.document, null, 2)], { type: 'application/json;charset=utf-8' }),
+    (saved.fileName || 'Keytist').replace(/\.json$/i, '') + '-draft.json')
+}
+
+const observeEditor = () => {
+  const store = useSlidesStore()
+  store.$subscribe(mutation => {
+    if (applyingDocument || !localDocumentState.ready || isMeasuringText()) return
+    const moved = store.slideIndex !== observedIndex
+    observedIndex = store.slideIndex
+    if (moved && mutation?.type === 'direct') {
+      rememberView()
+      return
+    }
+    if (!programmatic && !preview && !presenting && store.currentSlide) {
+      lastEdited = anchorAt(store.slides, store.slideIndex)
+      localDocumentState.lastEditedId = lastEdited.id
+      rememberView()
+    }
+    localDocumentState.dirty = true
+    scheduleLocalSave()
+  }, { detached: true, flush: 'sync' })
+  const interactive = (event: Event) => {
+    if (presenting || localDocumentState.conflictVisible) return
+    // Closing, saving and switching tabs are not a handoff from API preview.
+    if (event instanceof KeyboardEvent && (event.ctrlKey || event.metaKey || event.altKey || event.key === 'Meta' || event.key === 'Control')) return
+    if (preview && (event.target as HTMLElement)?.closest?.('.studio-header')) return
+    preview = false
+    rememberView()
+  }
+  for (const event of ['pointerdown', 'pointerup', 'keydown', 'wheel']) document.addEventListener(event, interactive, true)
+  document.addEventListener('scroll', event => {
+    if ((event.target as HTMLElement)?.classList?.contains('thumbnail-list')) rememberView()
+  }, true)
+  window.addEventListener('keynote-local:assets-changed', () => {
+    if (!applyingDocument) localDocumentState.dirty = true
+    scheduleLocalSave()
+  })
+  const suspend = () => {
+    void flushView()
+    if (localDocumentState.pending) void flushLocalDocument().catch(() => undefined)
+  }
+  let timer: ReturnType<typeof setTimeout>
+  const resume = () => {
+    clearTimeout(timer)
+    timer = setTimeout(() => {
+      if (document.visibilityState === 'visible' && !localDocumentState.checking) void refreshLocalDocument()
+    }, 150)
+  }
+  document.addEventListener('visibilitychange', () => {
+    if (document.visibilityState === 'hidden') suspend()
+    else resume()
+  })
+  window.addEventListener('pagehide', suspend)
+  window.addEventListener('beforeunload', suspend)
+  window.addEventListener('focus', resume)
+}
+
 export const initializeLocalDocument = async (createStarter: () => Promise<StarterDocument>) => {
   if (initialized) return
   // Discover the loopback server before a later Save click needs a native picker.
@@ -682,27 +1220,15 @@ export const initializeLocalDocument = async (createStarter: () => Promise<Start
   starterTheme = clone(starter.theme)
   let stored: StoredDocument | undefined
   let restoreError = ''
+  let adopted = false
   try {
     stored = await documentDatabase.documents.get('current')
+    expectedGeneration = stored?.generation
+    localDocumentState.hasBackup = !!await documentDatabase.documents.where('id').equals('backup').count()
     if (stored) {
-      const restored = normalizeLocalDocument(stored.document)
-      // Migrate pre-binding records that retained a copied JSON's old title.
-      // New records keep deliberate title edits independently of the filename.
-      if (stored.nativeFileBound === undefined && stored.fileName && !stored.outputBinding && !stored.filePath) {
-        restored.title = stored.fileName.replace(/\.json$/i, '') || restored.title
-      }
-      await applyDocument(restored, stored.slideIndex, false)
+      await restoreDraft(stored, false)
       localDocumentState.restored = true
-      localDocumentState.lastSavedAt = stored.updatedAt
-      localDocumentState.fileName = stored.fileName || ''
-      localDocumentState.filePath = stored.filePath || ''
-      localDocumentState.fileSavedAt = stored.fileSavedAt || 0
-      outputBinding = stored.outputBinding ? { ...stored.outputBinding } : undefined
-      fileHandle = stored.fileHandle
-      nativeFileRevision = typeof stored.nativeFileRevision === 'string' && /^[a-f0-9]{64}$/.test(stored.nativeFileRevision) ? stored.nativeFileRevision : undefined
-      localDocumentState.nativeFileBound = !!fileHandle
-      localDocumentState.needsSaveTarget = (!!fileHandle && !nativeFileRevision) || (!fileHandle && !!stored.fileName && !outputBinding &&
-        stored.nativeFileBound !== false && !!pickerWindow.showSaveFilePicker)
+      adopted = await checkDisk()
     }
   }
   catch (error) {
@@ -723,18 +1249,17 @@ export const initializeLocalDocument = async (createStarter: () => Promise<Start
   initialized = true
   localDocumentState.ready = true
   localDocumentState.error = restoreError
-  useSlidesStore().$subscribe(scheduleLocalSave, { detached: true, flush: 'sync' })
-  window.addEventListener('keynote-local:assets-changed', scheduleLocalSave)
-  document.addEventListener('visibilitychange', () => {
-    if (document.visibilityState === 'hidden') void flushLocalDocument().catch(() => undefined)
-  })
-  window.addEventListener('pagehide', () => {
-    void flushLocalDocument().catch(() => undefined) 
-  })
-  window.addEventListener('beforeunload', () => {
-    void flushLocalDocument().catch(() => undefined) 
-  })
+  observeEditor()
   window.addEventListener('keydown', event => {
+    if (localDocumentState.switching) {
+      event.preventDefault()
+      event.stopImmediatePropagation()
+      return
+    }
+    if (localDocumentState.conflictVisible) {
+      if ((event.metaKey || event.ctrlKey) && ['o', 's'].includes(event.key.toLowerCase())) event.preventDefault()
+      return
+    }
     if (!event.metaKey && !event.ctrlKey) return
     const key = event.key.toLowerCase()
     if (key !== 's' && key !== 'o') return
@@ -744,5 +1269,5 @@ export const initializeLocalDocument = async (createStarter: () => Promise<Start
     else window.dispatchEvent(new CustomEvent('keynote-local:save', { detail: { saveAs: event.shiftKey } }))
   }, true)
   installAgentApi()
-  if (!restoreError) await flushLocalDocument().catch(() => undefined)
+  if (!restoreError && (!stored?.positionKey || adopted)) await flushLocalDocument().catch(() => undefined)
 }

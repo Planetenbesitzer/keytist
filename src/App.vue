@@ -1,8 +1,10 @@
 <template>
-  <template v-if="slides.length">
+  <template v-if="slides.length && (isAudienceMode || localDocumentState.ready)">
     <Screen v-if="screening" />
     <Editor v-else-if="_isPC" />
     <Mobile v-else />
+    <DocumentConflict v-if="!screening && localDocumentState.conflictVisible" />
+    <div v-if="localDocumentState.switching" class="switch-guard" @keydown.stop.prevent></div>
   </template>
   <FullscreenSpin :tip="t('数据初始化中，请稍等 ...')" v-else  loading :mask="false" />
 </template>
@@ -16,7 +18,8 @@ import { useScreenStore, useMainStore, useSnapshotStore, useSlidesStore } from '
 import { LOCALSTORAGE_KEY_DISCARDED_DB } from '@/configs/storage'
 import { deleteDiscardedDB } from '@/utils/database'
 import { isPC } from '@/utils/common'
-import { initializeLocalDocument } from '@/services/localDocument'
+import DocumentConflict from '@/components/DocumentConflict.vue'
+import { initializeLocalDocument, localDocumentState } from '@/services/localDocument'
 import { createStarterDocument } from '@/configs/starter'
 
 import Editor from './views/Editor/index.vue'
@@ -64,6 +67,7 @@ window.addEventListener('beforeunload', () => {
 </script>
 
 <style lang="scss">
+.switch-guard { position: fixed; inset: 0; z-index: 9999; cursor: progress; }
 #app {
   height: 100%;
 }

@@ -52,6 +52,9 @@ const fixture = ({ name = '文稿.json', mime = '', contents = JSON.stringify(do
   const api = evaluate(`
     const { pickerWindow, localDocumentState, enqueueDocumentOperation, applyDocument,
       scheduleLocalSave, flushLocalDocument, getLocalDocument, synchronizeAutoPageNumbers, getNativeFileRevision } = dependencies;
+    let positionKey, cleanDigest
+    const beforeReplacement = () => {}, prepareOpen = () => ({ key: 'identity' }), resumeDraft = () => false,
+      archiveDraft = () => {}, clearConflict = () => {}, digest = value => getNativeFileRevision(JSON.stringify(value))
     let fileHandle = dependencies.originalHandle, outputBinding = dependencies.originalOutputBinding, documentSession = 0, nativeFileRevision;
     ${declarations}
     return { openLocalDocumentPicker, openLocalDocumentFile, supportsLocalFilePicker,
