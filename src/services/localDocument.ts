@@ -652,22 +652,23 @@ export const openLocalDocumentPicker = async () => {
   return true
 }
 
-const documentFilename = () => {
+const documentFilename = (suffix = '') => {
   const encoder = new TextEncoder()
   const cleanTitle = [...useSlidesStore().title].map(character => character.charCodeAt(0) < 32 || character.charCodeAt(0) === 127 ? '-' : character).join('')
   const title = cleanTitle.replace(/[\\/:*?"<>|]/g, '-').trim() || '未命名演示文稿'
   // Keep the server's 240-byte basename limit without splitting UTF-8 or emoji.
   // Roundtrip also replaces isolated surrogate code units with valid Unicode.
   const stem = new TextDecoder().decode(encoder.encode(title))
+  const budget = 235 - encoder.encode(suffix).length
   let name = ''
   let bytes = 0
   for (const character of stem) {
     const length = encoder.encode(character).length
-    if (bytes + length > 235) break
+    if (bytes + length > budget) break
     name += character
     bytes += length
   }
-  return `${name}.json`
+  return `${name}${suffix}.json`
 }
 
 export const downloadLocalDocument = async () => {
@@ -678,23 +679,44 @@ export const downloadLocalDocument = async () => {
   saveAs(blob, filename)
 }
 
+const suggestedSaveName = (saveAs?: boolean) => saveAs ?
+  documentFilename(conflictVersion ? '-copy' : '') : localDocumentState.fileName || documentFilename()
+
 const writeLocalDocumentFile = async (options: { saveAs?: boolean }, nativeSelection?: Promise<SelectedDocumentFile>) => {
   const session = documentSession
   const document = getLocalDocument()
-  const suggestedName = options.saveAs ? documentFilename() : localDocumentState.fileName || documentFilename()
+  const suggestedName = suggestedSaveName(options.saveAs)
+  const copy = options.saveAs && conflictVersion
   await embedMediaSources(document)
   if (session !== documentSession) throw new Error('文稿已切换，请保存当前文稿。')
   const contents = JSON.stringify(document, null, 2)
   const selected = options.saveAs || localDocumentState.needsSaveTarget ? await nativeSelection : undefined
   let target = options.saveAs || localDocumentState.needsSaveTarget ? selected?.handle : fileHandle
   let expectedRevision = selected?.revision ?? nativeFileRevision
-  if (localDocumentState.needsSaveTarget && !target) throw new Error('请重新选择此文稿的保存位置。')
+  if (localDocumentState.needsSaveTarget && !target && !copy) throw new Error('请重新选择此文稿的保存位置。')
+  if (copy && target) {
+    // A picker may return a different handle for the original file. Server
+    // bindings and plain File inputs only expose the name and revision.
+    const source = copy.picked?.handle ?? fileHandle
+    const name = copy.picked?.file.name || localDocumentState.fileName
+    const sameFile = source && target.isSameEntry ? await target.isSameEntry(source) :
+      target.name.normalize().toLowerCase() === name.normalize().toLowerCase() || expectedRevision === copy.revision
+    if (target === source || sameFile) throw new Error('请选择其他文件，避免覆盖磁盘版本。')
+  }
   await flushLocalDocument().catch(() => undefined)
-  if (!target && !options.saveAs) {
-    const result = await saveOutputFile(contents, outputBinding?.fileName || localDocumentState.fileName || suggestedName, outputBinding)
+  if (!target && (!options.saveAs || copy)) {
+    // Without a system picker, omit the binding so the server creates a
+    // separate file and chooses a unique name if the copy already exists.
+    const result = await saveOutputFile(contents, suggestedName, copy ? undefined : outputBinding)
     if (result) {
       if (session !== documentSession) return result
       cleanDigest = await digest(document)
+      if (copy) {
+        positionKey = nanoid()
+        fileHandle = undefined
+        nativeFileRevision = undefined
+        localDocumentState.nativeFileBound = false
+      }
       clearConflict()
       outputBinding = { fileName: result.fileName, fileKey: result.fileKey, revision: result.revision }
       localDocumentState.fileName = result.fileName
@@ -715,6 +737,9 @@ const writeLocalDocumentFile = async (options: { saveAs?: boolean }, nativeSelec
   }
   if (!target) {
     saveAs(new Blob([contents], { type: 'application/json;charset=utf-8' }), suggestedName)
+    // A static browser download cannot confirm a completed write. Keep the
+    // draft available and never grant it write access to the disk version.
+    if (copy) dismissConflict()
     return { method: 'download' as const, fileName: suggestedName }
   }
   if (target.requestPermission && await target.requestPermission({ mode: 'readwrite' }) !== 'granted') {
@@ -755,12 +780,12 @@ export const saveLocalDocumentFile = (options: { saveAs?: boolean } = {}) => {
   const session = documentSession
   // Save As must start its picker inside the click gesture, before queueing.
   const nativeSelection = (options.saveAs || localDocumentState.needsSaveTarget) && pickerWindow.showSaveFilePicker ? pickerWindow.showSaveFilePicker({
-    suggestedName: options.saveAs ? documentFilename() : localDocumentState.fileName || documentFilename(),
+    suggestedName: suggestedSaveName(options.saveAs),
     types: [{ description: 'Keytist 文稿', accept: { 'application/json': ['.json'] } }],
   }).then(async handle => ({ handle, revision: await getNativeFileRevision(await handle.getFile()) })) : undefined
   void nativeSelection?.catch(() => undefined)
   return enqueueDocumentOperation(() => {
-    if (nativeSelection && session !== documentSession) throw new Error('文稿已切换，请保存当前文稿。')
+    if ((nativeSelection || options.saveAs) && session !== documentSession) throw new Error('文稿已切换，请保存当前文稿。')
     return writeLocalDocumentFile(options, nativeSelection)
   })
 }
@@ -1016,16 +1041,16 @@ const resumeDraft = async (key: string, opened: OpenedFile, incoming: LocalDocum
   return true
 }
 
-const readDiskVersion = async (): Promise<DiskVersion | null> => {
+const readDiskVersion = async (knownRevision?: string): Promise<DiskVersion | null> => {
   let source
   if (fileHandle && nativeFileRevision) {
     if (fileHandle.queryPermission && await fileHandle.queryPermission({ mode: 'read' }) !== 'granted') throw new Error('无法读取本地文稿。')
     const file = await fileHandle.getFile()
     const revision = await getNativeFileRevision(file)
-    if (revision === nativeFileRevision) return null
+    if (revision === (knownRevision ?? nativeFileRevision)) return null
     source = { contents: await file.text(), revision, modified: file.lastModified }
   }
-  else if (outputBinding) source = await readOutputFile(outputBinding)
+  else if (outputBinding) source = await readOutputFile(knownRevision ? { ...outputBinding, revision: knownRevision } : outputBinding)
   if (!source) return null
   const document = normalizeLocalDocument(source.contents)
   if (fileHandle) document.title = fileHandle.name.replace(/\.json$/i, '') || document.title
@@ -1110,45 +1135,37 @@ export const reconnectLocalDocument = async () => {
   await refreshLocalDocument()
 }
 
-export const keepDraft = () => {
+export const dismissConflict = () => {
   localDocumentState.conflictVisible = false
 }
 
-export const loadDiskWithBackup = () => enqueueDocumentOperation(async () => {
+export const discardDraftAndOpenDisk = () => {
+  // Only discard the draft the user saw, for the disk revision they reviewed.
   const disk = conflictVersion
-  if (!disk) return
-  await beforeReplacement()
-  const atStart = revision
-  const document = getLocalDocument()
-  await embedMediaSources(document)
-  // The backup has no write binding. If storage is full, stop here.
-  await documentDatabase.documents.put({
-    id: 'backup', document, fileName: localDocumentState.fileName,
-    updatedAt: Date.now(), slideIndex: useSlidesStore().slideIndex,
-  })
-  localDocumentState.hasBackup = true
-  const live = disk.picked ? disk : await readDiskVersion()
-  if (disk.picked?.handle) {
-    const file = await disk.picked.handle.getFile()
-    const revision = await getNativeFileRevision(file)
-    if (revision !== disk.revision) {
-      const incoming = normalizeLocalDocument(await file.text())
-      incoming.title = file.name.replace(/\.json$/i, '') || incoming.title
-      showConflict({ picked: { ...disk.picked, file, revision }, document: incoming, modified: file.lastModified, revision })
+  const atClick = revision
+  return enqueueDocumentOperation(async () => {
+    if (!disk || disk !== conflictVersion) return
+    await beforeReplacement()
+    let live = disk
+    if (disk.picked?.handle) {
+      const file = await disk.picked.handle.getFile()
+      const current = await getNativeFileRevision(file)
+      if (current !== disk.revision) {
+        const incoming = normalizeLocalDocument(await file.text())
+        incoming.title = file.name.replace(/\.json$/i, '') || incoming.title
+        live = { picked: { ...disk.picked, file, revision: current }, document: incoming, modified: file.lastModified, revision: current }
+      }
+    }
+    else if (!disk.picked) live = await readDiskVersion(disk.revision) ?? disk
+    if (live.revision !== disk.revision || atClick !== revision) {
+      showConflict(live)
       return
     }
-  }
-  if (!live) {
-    clearConflict()
-    return
-  }
-  if (live.revision !== disk.revision || atStart !== revision) {
-    showConflict(live)
-    return
-  }
-  await adoptVersion(live)
-})
+    await adoptVersion(live)
+  })
+}
 
+// Backups already made in 2.7.0 remain downloadable until the user clears them.
 export const downloadDraftBackup = async () => {
   const saved = await documentDatabase.documents.get('backup')
   if (!saved) return

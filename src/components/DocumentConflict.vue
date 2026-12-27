@@ -1,5 +1,5 @@
 <template>
-  <dialog ref="dialog" aria-labelledby="conflict-title" @cancel.prevent="!busy && keepDraft()" @keydown.stop>
+  <dialog ref="dialog" aria-labelledby="conflict-title" aria-describedby="conflict-help" @cancel.prevent="!busy && dismissConflict()" @keydown.stop>
     <template v-if="state.conflict">
       <h2 id="conflict-title">{{ t('发现两个文稿版本') }}</h2>
       <p class="filename">{{ state.fileName }}</p>
@@ -10,7 +10,7 @@
           <time v-if="item.time">{{ new Date(item.time).toLocaleString(language) }}</time>
         </div>
       </div>
-      <p>{{ t('继续编辑会保留当前草稿。打开磁盘版本前，Keytist 会在此浏览器保留最近一份冲突草稿，可从更多菜单下载。') }}</p>
+      <p id="conflict-help">{{ t('打开新版会丢弃当前草稿，无法撤销。另存为会将草稿保存为独立文件，保留磁盘上的新版。') }}</p>
       <details>
         <summary>{{ t('查看差异') }}</summary>
         <p v-for="row in differences" :key="row.name">{{ row.name }}&emsp;{{ row.pages.join(', ') }}</p>
@@ -19,8 +19,8 @@
       </details>
       <p v-if="error" class="error" role="alert">{{ error }}</p>
       <footer>
-        <button :disabled="busy" @click="load">{{ t('保留草稿副本并打开新版') }}</button>
-        <button autofocus class="primary" :disabled="busy" @click="keepDraft">{{ t('继续编辑草稿') }}</button>
+        <button class="discard" :disabled="busy" @click="resolve('discard')">{{ t('打开新版并丢弃草稿') }}</button>
+        <button autofocus class="primary" :disabled="busy" @click="resolve('save')">{{ t('将当前文件另存为…') }}</button>
       </footer>
     </template>
   </dialog>
@@ -29,7 +29,8 @@
 <script lang="ts" setup>
 import { computed, ref, onMounted, useTemplateRef } from 'vue'
 import { t, language } from '@/i18n'
-import { keepDraft, loadDiskWithBackup, localDocumentState as state } from '@/services/localDocument'
+import { discardDraftAndOpenDisk, dismissConflict, saveLocalDocumentFile, localDocumentState as state } from '@/services/localDocument'
+import message from '@/utils/message'
 
 const dialog = useTemplateRef<HTMLDialogElement>('dialog')
 const error = ref('')
@@ -45,15 +46,24 @@ const differences = computed(() => [
 ].filter(row => row.pages.length))
 
 onMounted(() => dialog.value?.showModal())
-const load = async () => {
+const resolve = async (action: 'save' | 'discard') => {
+  if (busy.value) return
   error.value = ''
   busy.value = true
   try {
-    await loadDiskWithBackup()
-    if (state.conflictVisible) error.value = t('文件再次发生变化，请核对后重试。')
+    if (action === 'discard') {
+      await discardDraftAndOpenDisk()
+      if (state.conflictVisible) error.value = t('文件再次发生变化，请核对后重试。')
+      return
+    }
+    const result = await saveLocalDocumentFile({ saveAs: true })
+    if (result.method === 'download') message.info(t('已请求下载副本，请在浏览器中确认下载完成。'))
+    else message.success(t('已另存为 {0}', { 0: result.method === 'server' ? result.path : result.fileName }))
   }
-  catch {
-    error.value = t('无法备份或读取新版，已保留当前草稿。')
+  catch (cause) {
+    if (cause instanceof Error && cause.name === 'AbortError') return
+    if (action === 'discard') error.value = t('无法打开新版，已保留当前草稿。')
+    else error.value = cause instanceof Error && !(cause instanceof DOMException) ? t(cause.message) : t('另存为失败，已保留当前草稿。')
   }
   finally {
     busy.value = false
@@ -84,7 +94,12 @@ summary { cursor: pointer; color: #056acc; }
 details { max-height: 22vh; overflow: auto; }
 footer { display: flex; justify-content: flex-end; flex-wrap: wrap; gap: 10px; margin-top: 24px; }
 button { padding: 9px 14px; font-size: 13px; cursor: pointer; color: #252a30; background: #eef0f4; border: 0; border-radius: 8px; }
+.discard { color: #ac3029; }
+.discard:hover { background: #fcebea; }
 .primary { background: #066fd7; color: white; }
+.primary:hover { background: #005dbd; }
+button:focus-visible { outline: 2px solid #066fd7; outline-offset: 3px; }
+@media (max-width: 480px) { footer button { width: 100%; } }
 button:disabled { opacity: .6; cursor: wait; }
 .error { color: #ae342d; }
 </style>

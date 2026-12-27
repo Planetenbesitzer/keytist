@@ -16,7 +16,16 @@ Use concise English on screen and spoken Chinese in the notes by default. In the
 - Prefer original figures. Preserve proportions, axes, units, legends and uncertainties. Align comparable panels and use common scales where appropriate.
 - Keep equations editable. Define unfamiliar symbols at first use and explain what the key term means.
 - Distinguish observations, calculations, simulations and projections. State any assumption that changes the conclusion.
-- Place a short, editable citation beside the claim or below the figure. Keep the source link and precise location in the notes.
+
+### Citations
+
+Place each citation next to the material it supports. Reserve the footer for the page number.
+
+- For a figure, place the credit directly below the image, aligned with its edge or centered on its width. Use adjacent white space if that keeps the figure larger. Keep the credit clear of axes, labels and legends.
+- For panels from the same source, use one credit under the group. For different sources, give each panel its own credit. On a mixed slide, put a theory reference next to its equation or claim, separate from the image credit.
+- Credit an adaptation as such. For an original worked example, cite the borrowed method where it enters. Keep background reading and repeated references on recap slides in the speaker notes.
+- Set every on-slide citation in regular Times New Roman, medium gray (`#707070`) on white. Enclose the complete credit in a single pair of square brackets, including any section or figure number. Keep the text editable and link it to the paper without adding a blue underline. Group the credit with the object it follows when practical. Give the full source, URL and precise figure, equation or section in the notes.
+- At presentation size, check that the audience can tell which object each citation belongs to. Make room by shortening the credit or adjusting the layout before reducing the type size.
 
 ### Editable math in Keytist
 
@@ -39,10 +48,10 @@ Use a white 16:9 canvas with a single-line title at the upper left. Scale these 
 | Reference | Times New Roman | 38–44 |
 | Page number | Times New Roman | 48 |
 
-Use black for text, blue (`#164fa6`) for key relations and red (`#c61c34`) sparingly for emphasis. Keep color meanings consistent and pair them with labels or line styles.
+Use black for body text, blue (`#164fa6`) for key relations and red (`#c61c34`) sparingly for emphasis. Keep color meanings consistent and pair them with labels or line styles.
 
 Whenever possible, keep a heading and its related paragraphs, list items and inline equations in one editable text box so the whole block can be moved and reformatted together. Use the editor’s built-in bullets or numbering for lists.
 
-Number slides automatically at the lower right. Count the cover as page one and hide its number.
+Center the automatic slide number at the bottom of the canvas. Center both the text box and the text inside it. Count the cover as page one and hide its number. Keep this space clear of citations and other text. Check the alignment with both single- and double-digit numbers after export.
 
 Check the slide at presentation size. If labels are hard to read, simplify the slide or split it before shrinking the type.

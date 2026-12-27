@@ -72,9 +72,11 @@ On startup and on returning to the editor, Keytist checks the bound JSON where
 read access permits. It can adopt a changed, related file when the local draft
 is clean. `getStatus().dirty` tracks content changes relative to the opened or
 saved file. `pending` refers to browser storage. If `conflict` is present,
-leave the choice of version to the user. The conflict dialog can save one
-detached recovery copy in IndexedDB before loading the disk version. Download
-it from More before replacing that backup. If `reconnect` is true, reconnect
+leave the choice of version to the user. Opening the disk version discards
+the draft without creating a backup. Save As writes the draft to a separate
+file and continues editing that copy. Canceling the picker keeps the conflict
+open. Existing backups from 2.7.0 remain available under More.
+If `reconnect` is true, reconnect
 or open the original JSON again. A plain file-input selection cannot be
 reread automatically. Without native handles, same-name files with identical
 slide IDs cannot always be distinguished.
